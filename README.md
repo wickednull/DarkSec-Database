@@ -55,7 +55,7 @@ NIGHTWATCH is a lot of small, useful tools in one place. The goal isn't to be fl
 
 - **SITREP dashboard** — A quick read on readiness, almanac, feeds, tasks, incidents, recent logs, low stock, and system state. The readiness score is intentionally transparent: threats weigh 40%, sustainment 30%, intel coverage 15%, and position quality 15%. Critical cached headlines count as threat context, not an intel-coverage failure.
 - **Document library** — Metadata + full-text search (SQLite FTS5) over your existing PDF/EPUB/etc. collection, with a bundled PDF.js reader. Scanned image-only PDFs can be OCR'd on demand when `tesseract-ocr` and poppler are installed.
-- **Global search** — Hit the top-bar magnifier or `/` to search operator records, document text, manual guides, reference cards, and radio frequencies in one place. `Ctrl+K` still opens the command palette.
+- **Global search** — Hit the top-bar magnifier or `/` to search operator records, document text, manual guides, reference cards, and radio frequencies in one place. `Ctrl+K` still opens the command palette; press `?` anywhere outside a text field for the full shortcut list.
 - **Field manual** — 16 local Markdown guides, 40 quick-reference cards, and 13 equipment/event checklists.
 - **Navigation** — WGS-84 / UTM / MGRS conversion, celestial almanac, magnetic declination (vendored WMM2025), resection, dead reckoning, tide estimate, GPS fix provenance, waypoints, GPX import/export, a bundled low-zoom world satellite overview (zooms 0–5), and downloadable offline tile packs.
 - **Communications** — 29 bands, 60 common channels, phonetic alphabet, prowords, Q-codes, wilderness protocol, SOI plans, and a radio log.
@@ -195,6 +195,8 @@ The map uses one source at a time: the active provider's exact tile, then that s
 
 One pack may queue up to 150,000 tiles across every source in it. The cap only stops a mis-click from starting a continent-scale job; a 25 km radius at max zoom 16 fits comfortably. If labels push a pack over it, the dialog offers to download the basemap alone instead of refusing outright.
 
+Large packs are built to survive a bad link. If a source starts failing or the connection drops, the download pauses instead of racing through the rest of the queue and marking it failed; it resumes by itself when the provider answers again, and after 20 minutes without a connection it parks as **paused**. Every manual pack stays in the map's **Downloads** panel with **PAUSE/RESUME**, **RETRY** (which skips tiles already on disk) and **REMOVE**. Failed, blocked and interrupted packs survive an app restart, so a six-hour download is never lost to a crash or a provider block: finished packs are kept for a day and failures for a month. **CLEAR HISTORY** removes them early.
+
 Tile serving is built to stay responsive on slow storage and slow networks. A small in-memory LRU serves recently used tiles without touching the SD card, recent misses are remembered for a few seconds, missing tiles are queued to background workers, and a tile request waits at most 0.75 s for a provider before painting a cached parent.
 
 The 3D globe uses a starfield space background beyond Earth's limb. Toggle **Settings → Offline maps → Starfield space background** if you prefer a plain background.
@@ -205,9 +207,9 @@ Aircraft and satellites move continuously between data updates. The client dead-
 
 **Tile cache location** in Settings → Offline maps can point at a USB folder, for example `/media/<user>/<drive>/DarkSec-Tiles`. Press **FIND USB** to list mounted writable folders, **CHECK** to verify free space and permissions, then **SAVE MAP**. Switching folders asks whether to copy existing tiles; the copy runs in the background and the old cache is left in place until you delete it.
 
-The same panel includes cache maintenance: total/per-source tile counts, free space, **Verify & repair**, per-source or **Clear all tiles**, a shortcut to **Download offline pack**, and **Transfer to USB**.
+The same panel includes cache maintenance: total/per-source tile counts, free space, **Verify & repair**, per-source **Prune** (delete only the tiles above a chosen zoom, keeping the regional coverage), per-source or **Clear all tiles**, **COPY PATH**/**OPEN FOLDER** for the active cache, a shortcut to **Download offline pack**, and **Transfer to USB**.
 
-Starting a pack closes the selection dialog and continues in the background. **Map → Downloads** shows live progress, counts, per-tile log, and a **Cancel** button. Finished jobs stay in the panel briefly with their logs.
+Starting a pack closes the selection dialog and continues in the background. **Map → Downloads** shows live progress, throughput/ETA, counts, per-tile log with a copy button, and Pause/Cancel. A finished or failed pack also raises a toast from any other screen. The pack list survives restarts with RESUME and RETRY.
 
 ### MBTiles and loose tiles
 

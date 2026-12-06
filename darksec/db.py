@@ -243,6 +243,29 @@ CREATE TABLE IF NOT EXISTS sdr_jobs (
     created TEXT NOT NULL, finished TEXT
 );
 
+-- Offline tile download packs. Mirrored from the in-memory jobs in
+-- darksec/tilecache.py so a failed or interrupted pack is still listed (with
+-- RETRY/RESUME) after an app restart.
+CREATE TABLE IF NOT EXISTS tile_jobs (
+    id TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    source TEXT, sources TEXT, label TEXT,
+    bbox TEXT NOT NULL,
+    zoom_min INTEGER NOT NULL DEFAULT 0, zoom_max INTEGER NOT NULL DEFAULT 0,
+    include_labels INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    completed INTEGER NOT NULL DEFAULT 0,
+    downloaded INTEGER NOT NULL DEFAULT 0,
+    already_cached INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    bytes_added INTEGER NOT NULL DEFAULT 0,
+    cursor INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    error TEXT, blocked TEXT, pause_kind TEXT, pause_reason TEXT,
+    log TEXT,
+    started REAL, updated REAL, finished REAL
+);
+
 CREATE TABLE IF NOT EXISTS sdr_recordings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ts TEXT NOT NULL,
@@ -389,6 +412,7 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_library_rel_path ON library_docs(rel_path)",
     "CREATE INDEX IF NOT EXISTS idx_feeds_kind ON feeds(kind)",
     "CREATE INDEX IF NOT EXISTS idx_cctv_media_health_status ON cctv_media_health(status, updated_at DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_tile_jobs_updated ON tile_jobs(updated DESC)",
 ]
 
 

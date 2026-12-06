@@ -248,6 +248,20 @@ ipcMain.handle("darksec:open-external", (_event, url) => {
   }
 });
 
+// Open a local folder from Settings (tile cache on a USB drive, data dir).
+// Absolute paths only; the renderer is trusted, but this keeps the surface tiny.
+ipcMain.handle("darksec:open-path", async (_event, target) => {
+  const raw = String(target || "").trim();
+  if (!raw || !path.isAbsolute(raw)) return { ok: false, error: "Path must be absolute" };
+  try {
+    if (!fs.existsSync(raw)) return { ok: false, error: "Folder does not exist" };
+    const error = await shell.openPath(raw);
+    return error ? { ok: false, error } : { ok: true };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   try {

@@ -2356,8 +2356,26 @@ export async function render(root) {
       }
       cacheSummary.replaceChildren();
       const free = st.free_gb != null ? `${st.free_gb} GB free` : "free space unknown";
-      cacheSummary.appendChild(h("div", { class: "tiny muted wrap-any", text:
-        `${Number(st.tile_count || 0).toLocaleString()} tiles · ${cacheSizeLabel(st.total_mb, st.disk_mb)} · ${free} · ${st.path || "unknown path"}` }));
+      const cachePath = String(st.path || "");
+      const pathRow = h("div", { class: "row gap-6 wrap" },
+        h("div", { class: "tiny muted wrap-any grow", text:
+          `${Number(st.tile_count || 0).toLocaleString()} tiles · ${cacheSizeLabel(st.total_mb, st.disk_mb)} · ${free} · ${cachePath || "unknown path"}` }));
+      if (cachePath) {
+        pathRow.appendChild(btn("COPY PATH", { size: "sm", tone: "ghost", icon: "copy",
+          onClick: () => copyText(cachePath) }));
+        if (window.darksecDesktop?.openPath) {
+          pathRow.appendChild(btn("OPEN FOLDER", { size: "sm", tone: "ghost",
+            onClick: async () => {
+              try {
+                const out = await window.darksecDesktop.openPath(cachePath);
+                if (!out?.ok) toast(out?.error || "Could not open the cache folder", "error");
+              } catch (err) {
+                toast(err.message || "Could not open the cache folder", "error");
+              }
+            } }));
+        }
+      }
+      cacheSummary.appendChild(pathRow);
       refreshCacheStatus(true);
       const cached = (st.sources || []).filter((src) => Number(src.tile_count) > 0);
       if (!cached.length) {
@@ -2372,16 +2390,71 @@ export async function render(root) {
           size: "sm", tone: "ghost", icon: "trash",
           onClick: () => clearCachedSource(src),
         });
+        const actions = h("div", { class: "row gap-6" });
+        // Only worth offering when the source has more than one zoom cached.
+        if (Array.isArray(src.zoom_range) && src.zoom_range.length
+            && Number(src.zoom_range[1]) > Number(src.zoom_range[0])) {
+          actions.appendChild(btn("PRUNE", {
+            size: "sm", tone: "ghost",
+            onClick: () => pruneCachedSource(src),
+          }));
+        }
+        actions.appendChild(clear);
         list.appendChild(h("div", { class: "list-item" },
           h("div", { class: "li-main" },
             h("div", { class: "li-title", text: src.name || src.source }),
             h("div", { class: "li-sub", text: `${Number(src.tile_count).toLocaleString()} tiles · ${cacheSizeLabel(src.total_mb, src.disk_mb)}${zoom}` })),
-          clear));
+          actions));
       }
       cacheSummary.appendChild(list);
     } catch (err) {
       cacheSummary.replaceChildren(h("div", { class: "tiny danger-text", text: err.message || "Could not read tile cache" }));
     }
+  }
+
+  async function pruneCachedSource(src) {
+    const maxZ = Number(src.zoom_range?.[1]);
+    const minZ = Number(src.zoom_range?.[0]) || 0;
+    if (!Number.isFinite(maxZ) || maxZ <= minZ) {
+      toast(`${src.name || src.source} only has one zoom level cached`, "warn");
+      return;
+    }
+    const options = [];
+    for (let z = maxZ - 1; z >= Math.max(0, minZ); z -= 1) {
+      options.push({ value: String(z), label: `Keep z0–z${z} · delete z${z + 1}–z${maxZ}` });
+    }
+    const keepSel = select(options, String(Math.max(Math.max(0, minZ), maxZ - 3)));
+    const note = h("div", { class: "callout small", text:
+      `Deletes only the ${src.name || src.source} tiles above the chosen zoom. The lower zooms stay available offline; anything removed would need re-downloading. On a very large cache this can take a minute.` });
+    let m = null;
+    const pruneBtn = btn("PRUNE", { tone: "danger", onClick: async () => {
+      const keep = Number(keepSel.value);
+      if (!Number.isFinite(keep)) return;
+      pruneBtn.disabled = true;
+      const label = pruneBtn.querySelector("span");
+      if (label) label.textContent = "PRUNING…";
+      try {
+        const r = await api.post("/api/map/cache/prune", { source: src.source, zoom: keep });
+        toast(r.removed
+          ? `Pruned ${Number(r.removed).toLocaleString()} tiles above z${keep} (${r.freed_mb} MB freed)`
+          : `Nothing cached above z${keep}`, r.removed ? "success" : "warn");
+        m?.close();
+        await refreshCacheStatus(true);
+        await loadCacheSummary();
+        loadLayers(layersBox);
+      } catch (err) {
+        pruneBtn.disabled = false;
+        if (label) label.textContent = "PRUNE";
+        toast(err.message || "Prune failed", "error");
+      }
+    } });
+    m = modal({
+      title: `Prune ${src.name || src.source} tiles`,
+      sub: "Keep the regional coverage, drop the deep zooms",
+      narrow: true,
+      body: h("div", { class: "col gap-10" }, note, field("KEEP TILES UP TO", keepSel)),
+      actions: [btn("CANCEL", { tone: "ghost", onClick: () => m?.close() }), pruneBtn],
+    });
   }
 
   async function clearCachedSource(src) {

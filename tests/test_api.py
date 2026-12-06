@@ -1513,3 +1513,126 @@ def test_map_estimate_reports_the_pack_limit(client):
     data = r.json()
     assert data["limit"] == 150_000
     assert data["over_limit"] is False
+
+
+def _wait_tile_job(job_id, timeout=10.0):
+    """Poll a background tile job until it leaves the running state."""
+    import time
+
+    from darksec import tilecache
+
+    deadline = time.time() + timeout
+    state = None
+    while time.time() < deadline:
+        state = tilecache.job_status(job_id)
+        if state and state["state"] != "running":
+            return state
+        time.sleep(0.02)
+    return state
+
+
+def test_map_cache_job_retry_and_dismiss_contract(client, monkeypatch):
+    from darksec import tilecache
+
+    monkeypatch.setattr(tilecache, "tiles_in_bbox", lambda *a, **k: [
+        {"z": 10, "x": i + 1, "y": 1, "cached": False} for i in range(40)])
+    attempts = {"n": 0}
+
+    def fetch(*_a, **_k):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise tilecache.TileBlocked("HTTP 403 from esri_imagery")
+        return b"\x00" * 200
+
+    monkeypatch.setattr(tilecache, "fetch_tile", fetch)
+    job = tilecache.start_download(39.0, -99.0, 40.0, -98.0, 10, 10, "esri_imagery")
+    try:
+        state = _wait_tile_job(job["id"])
+        assert state["state"] == "blocked"
+        listed = client.get("/api/map/cache/jobs").json()
+        assert "active" in listed
+        assert any(item["id"] == job["id"] for item in listed["jobs"])
+
+        # Only a running pack can be paused.
+        assert client.post(f"/api/map/cache/job/{job['id']}/pause").status_code == 409
+
+        retried = client.post(f"/api/map/cache/job/{job['id']}/retry")
+        assert retried.status_code == 200
+        assert retried.json()["attempts"] == 2
+        state = _wait_tile_job(job["id"])
+        assert state["state"] == "done"
+        assert state["downloaded"] == 40
+
+        assert client.delete(f"/api/map/cache/job/{job['id']}").status_code == 200
+        assert client.delete(f"/api/map/cache/job/{job['id']}").status_code == 404
+        assert client.post("/api/map/cache/job/nope/retry").status_code == 404
+        assert client.post("/api/map/cache/jobs/clear").status_code == 200
+    finally:
+        tilecache.cancel_download(job["id"])
+
+
+def test_map_cache_job_pause_resume_contract(client, monkeypatch):
+    import time
+
+    from darksec import tilecache
+
+    monkeypatch.setattr(tilecache, "tiles_in_bbox", lambda *a, **k: [
+        {"z": 10, "x": i + 1, "y": 1, "cached": False} for i in range(300)])
+    monkeypatch.setattr(tilecache, "JOB_PAUSE_POLL", 0.02)
+
+    def fetch(*_a, **_k):
+        time.sleep(0.004)
+        return b"\x00" * 200
+
+    monkeypatch.setattr(tilecache, "fetch_tile", fetch)
+    job = tilecache.start_download(39.0, -99.0, 40.0, -98.0, 10, 10, "esri_imagery")
+    try:
+        assert client.post(f"/api/map/cache/job/{job['id']}/pause").status_code == 200
+        deadline = time.time() + 3
+        state = tilecache.job_status(job["id"])
+        while time.time() < deadline and not state.get("paused"):
+            time.sleep(0.01)
+            state = tilecache.job_status(job["id"])
+        assert state["paused"] is True
+
+        assert client.post(f"/api/map/cache/job/{job['id']}/resume").status_code == 200
+        state = _wait_tile_job(job["id"])
+        assert state["state"] == "done"
+    finally:
+        tilecache.cancel_download(job["id"])
+        tilecache.dismiss_job(job["id"])
+
+
+def test_map_cache_prune_contract(client, tmp_path, monkeypatch):
+    from darksec import config, tilecache
+
+    monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
+    deep = tilecache.tile_path(16, 1, 1, "esri_imagery")
+    deep.parent.mkdir(parents=True, exist_ok=True)
+    deep.write_bytes(b"\xff\xd8\xff" + b"\x00" * 160)
+    shallow = tilecache.tile_path(11, 1, 1, "esri_imagery")
+    shallow.parent.mkdir(parents=True, exist_ok=True)
+    shallow.write_bytes(b"\xff\xd8\xff" + b"\x00" * 160)
+
+    r = client.post("/api/map/cache/prune", json={"source": "esri_imagery", "zoom": 14})
+    assert r.status_code == 200
+    out = r.json()
+    assert out["removed"] == 1 and out["zoom"] == 14
+    assert out["freed_mb"] >= 0
+    assert "generation" in out
+    assert not deep.exists() and shallow.exists()
+
+    assert client.post("/api/map/cache/prune", json={"zoom": "nope"}).status_code == 400
+    assert client.post("/api/map/cache/prune", json={"zoom": 30}).status_code == 400
+    assert client.post("/api/map/cache/prune",
+                       json={"source": "nope", "zoom": 5}).status_code == 400
+
+
+def test_map_cache_jobs_summary_has_no_logs(client):
+    out = client.get("/api/map/cache/jobs", params={"summary": 1}).json()
+    assert isinstance(out.get("jobs"), list)
+    for job in out["jobs"]:
+        assert "log" not in job
+        assert "id" in job and "state" in job
+
+

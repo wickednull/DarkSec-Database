@@ -25,6 +25,7 @@ from __future__ import annotations
 import copy
 import filecmp
 import hashlib
+import json
 import math
 import os
 import queue
@@ -147,6 +148,27 @@ MAX_DOWNLOAD_TILES = 150_000
 # cached parent instead. Small enough to keep the map responsive; most fast
 # providers answer inside it.
 TILE_FETCH_WAIT = 0.75
+# Connect/read split. A dead DNS name or unreachable host fails fast instead of
+# holding a download thread (and the whole pack) for the full read timeout.
+REQUEST_CONNECT_TIMEOUT = 10.0
+# One cheap retry absorbs the single dropped request that otherwise shows up as
+# a permanently "failed" tile in a multi-hour pack.
+FETCH_RETRIES = 1
+FETCH_RETRY_DELAY = 1.5
+
+# A pack can run for hours on a flaky link, so jobs survive more than one
+# network blip instead of charging through the remaining tiles:
+#   * a source cooling down after transport errors (a dropped connection or a
+#     provider outage) pauses the job — no tiles consumed, none marked failed;
+#   * if it still cannot continue after JOB_PAUSE_TIMEOUT the job is parked as
+#     "paused" and stays in the Downloads panel for RESUME;
+#   * failed/blocked/cancelled packs stay listed with RETRY.
+JOB_PAUSE_TIMEOUT = 20 * 60.0     # park an automatic pause after 20 minutes
+JOB_PAUSE_POLL = 0.5              # seconds between pause/reason checks
+JOB_PERSIST_INTERVAL = 8.0        # seconds between progress writes to SQLite
+JOB_HISTORY_LIMIT = 40            # rows returned to the Downloads panel
+JOB_RETENTION_DONE = 24 * 3600        # finished packs: keep one day
+JOB_RETENTION_FAILED = 30 * 24 * 3600  # failed/blocked/cancelled: keep a month
 
 # Error images returned with HTTP 200. Reject by hash and by marker text.
 _ERROR_HASHES = {
@@ -558,15 +580,22 @@ def fetch_tile(z: int, x: int, y: int, source: str = DEFAULT_SOURCE) -> Optional
         sep = "&" if "?" in url else "?"
         url = f"{url}{sep}key={quote_plus(_CARTO_API_KEY)}"
     _throttle()
-    try:
-        resp = requests.get(
-            url,
-            headers={"User-Agent": USER_AGENT, "Accept": "image/png,image/jpeg,image/*"},
-            timeout=REQUEST_TIMEOUT,
-        )
-    except Exception as exc:  # network down, DNS, timeout
-        _mark_source_failure(source, exc)
-        return None
+    resp = None
+    for attempt in range(FETCH_RETRIES + 1):
+        try:
+            resp = requests.get(
+                url,
+                headers={"User-Agent": USER_AGENT, "Accept": "image/png,image/jpeg,image/*"},
+                timeout=(REQUEST_CONNECT_TIMEOUT, REQUEST_TIMEOUT),
+            )
+            break
+        except Exception as exc:  # network down, DNS, timeout
+            if attempt < FETCH_RETRIES and not _source_in_cooldown(source):
+                time.sleep(FETCH_RETRY_DELAY)
+                _throttle()
+                continue
+            _mark_source_failure(source, exc)
+            return None
     _clear_source_failure(source)
 
     if resp.status_code in (401, 403, 418, 429):
@@ -836,6 +865,194 @@ def _job_log(job: dict, message: str, level: str = "info") -> None:
         del job["log"][:100]
 
 
+# --- persisted job history -------------------------------------------------
+# A pack can run for hours; losing the record because the app was restarted (or
+# the window closed) is exactly when the operator needs RETRY/RESUME, so every
+# job is mirrored into SQLite. Writes are best-effort and never break a download.
+_JOB_COLUMNS = (
+    "id", "state", "source", "sources", "label", "bbox", "zoom_min", "zoom_max",
+    "include_labels", "total", "completed", "downloaded", "already_cached",
+    "failed", "bytes_added", "cursor", "attempts", "error", "blocked",
+    "pause_kind", "pause_reason", "log", "started", "updated", "finished",
+)
+_JOB_UPSERT = (
+    f"INSERT INTO tile_jobs ({','.join(_JOB_COLUMNS)}) "
+    f"VALUES ({','.join('?' for _ in _JOB_COLUMNS)}) ON CONFLICT(id) DO UPDATE SET "
+    + ",".join(f"{name}=excluded.{name}" for name in _JOB_COLUMNS if name != "id")
+)
+_persist_lock = threading.Lock()
+_persist_marks: dict[str, float] = {}
+_jobs_loaded = False
+_jobs_load_lock = threading.Lock()
+
+
+def _job_values(job: dict) -> tuple:
+    zoom = job.get("zoom_range") or [0, 0]
+    try:
+        zmin, zmax = int(zoom[0]), int(zoom[1])
+    except (TypeError, ValueError, IndexError):
+        zmin = zmax = 0
+    now = time.time()
+    return (
+        str(job.get("id") or ""),
+        str(job.get("state") or "running"),
+        str(job.get("source") or ""),
+        json.dumps(job.get("sources") or []),
+        str(job.get("label") or "")[:20],
+        json.dumps(job.get("bbox") or []),
+        zmin, zmax,
+        1 if job.get("include_labels") else 0,
+        int(job.get("total") or 0), int(job.get("completed") or 0),
+        int(job.get("downloaded") or 0), int(job.get("already_cached") or 0),
+        int(job.get("failed") or 0), int(job.get("bytes_added") or 0),
+        int(job.get("cursor") or 0), int(job.get("attempts") or 1),
+        job.get("error"), job.get("blocked"),
+        job.get("pause_kind"), job.get("pause_reason"),
+        json.dumps(list(job.get("log") or [])[-200:]),
+        float(job.get("started") or now), now,
+        job.get("finished"),
+    )
+
+
+def _persist_job(job: dict, force: bool = False) -> None:
+    """Mirror a job into SQLite, throttled unless ``force`` (state changes)."""
+    job_id = str(job.get("id") or "")
+    if not job_id:
+        return
+    if str(job.get("label") or "") == "auto":
+        # Viewport auto-cache runs constantly and is disposable; keeping it out
+        # of the history keeps the Downloads panel (and the retention window)
+        # for the manual packs the operator actually asked for.
+        return
+    now = time.monotonic()
+    with _persist_lock:
+        if not force and now - _persist_marks.get(job_id, 0.0) < JOB_PERSIST_INTERVAL:
+            return
+        _persist_marks[job_id] = now
+    try:
+        from .db import Database
+
+        d = Database()
+        try:
+            d.execute(_JOB_UPSERT, _job_values(job))
+        finally:
+            d.close()
+    except Exception:
+        # Never let a database hiccup kill a download thread.
+        pass
+
+
+def _delete_job_row(job_id: str) -> None:
+    _delete_job_rows([job_id])
+
+
+def _delete_job_rows(job_ids: list[str]) -> None:
+    if not job_ids:
+        return
+    for job_id in job_ids:
+        with _persist_lock:
+            _persist_marks.pop(job_id, None)
+    try:
+        from .db import Database
+
+        d = Database()
+        try:
+            with d.transaction() as conn:
+                conn.executemany("DELETE FROM tile_jobs WHERE id=?",
+                                 [(jid,) for jid in job_ids])
+        finally:
+            d.close()
+    except Exception:
+        pass
+
+
+def _row_to_job(row) -> dict:
+    def _num(key: str) -> int:
+        try:
+            return int(row[key] or 0)
+        except (TypeError, ValueError, IndexError):
+            return 0
+
+    try:
+        bbox = json.loads(row["bbox"] or "[]")
+    except (TypeError, ValueError):
+        bbox = []
+    try:
+        sources = json.loads(row["sources"] or "[]")
+    except (TypeError, ValueError):
+        sources = []
+    try:
+        log = json.loads(row["log"] or "[]")
+    except (TypeError, ValueError):
+        log = []
+    return {
+        "id": row["id"],
+        "state": row["state"] or "done",
+        "source": row["source"] or "",
+        "sources": sources or [row["source"] or DEFAULT_SOURCE],
+        "label": row["label"] or "manual",
+        "bbox": bbox,
+        "zoom_range": [_num("zoom_min"), _num("zoom_max")],
+        "include_labels": bool(row["include_labels"]),
+        "total": _num("total"), "completed": _num("completed"),
+        "downloaded": _num("downloaded"), "already_cached": _num("already_cached"),
+        "failed": _num("failed"), "bytes_added": _num("bytes_added"),
+        "cursor": _num("cursor"), "attempts": max(1, _num("attempts")),
+        "error": row["error"], "blocked": row["blocked"],
+        "pause_kind": row["pause_kind"], "pause_reason": row["pause_reason"],
+        "log": log if isinstance(log, list) else [],
+        "cancel": False, "pause_requested": False, "paused": False,
+        "current": None,
+        "started": float(row["started"] or 0.0),
+        "finished": float(row["finished"]) if row["finished"] else None,
+    }
+
+
+def _load_jobs() -> None:
+    """Load persisted pack history once (and mark interrupted runs resumable)."""
+    global _jobs_loaded
+    if _jobs_loaded:
+        return
+    with _jobs_load_lock:
+        if _jobs_loaded:
+            return
+        _jobs_loaded = True
+        try:
+            from .db import Database
+
+            d = Database()
+            try:
+                now = time.time()
+                d.execute("DELETE FROM tile_jobs WHERE state='done' AND updated < ?",
+                          (now - JOB_RETENTION_DONE,))
+                d.execute("DELETE FROM tile_jobs WHERE state IN "
+                          "('error','blocked','cancelled') AND updated < ?",
+                          (now - JOB_RETENTION_FAILED,))
+                d.execute("DELETE FROM tile_jobs WHERE id NOT IN "
+                          "(SELECT id FROM tile_jobs ORDER BY updated DESC LIMIT ?)",
+                          (JOB_HISTORY_LIMIT * 2,))
+                rows = d.query("SELECT * FROM tile_jobs ORDER BY updated DESC")
+            finally:
+                d.close()
+        except Exception:
+            return
+    interrupted = []
+    with _jobs_lock:
+        for row in rows:
+            job_id = row["id"]
+            if job_id in _jobs:
+                continue
+            job = _row_to_job(row)
+            if job["state"] == "running":
+                job["state"] = "paused"
+                job["pause_kind"] = "interrupted"
+                job["pause_reason"] = "App restarted during this download"
+                interrupted.append(job)
+            _jobs[job_id] = job
+    for job in interrupted:
+        _persist_job(job, force=True)
+
+
 def start_download(lat_min, lon_min, lat_max, lon_max, zoom_min, zoom_max,
                    source=DEFAULT_SOURCE, label: str = "manual",
                    include_labels: bool = False) -> dict:
@@ -854,7 +1071,9 @@ def start_download(lat_min, lon_min, lat_max, lon_max, zoom_min, zoom_max,
         "total": 0, "completed": 0, "downloaded": 0,
         "already_cached": 0, "failed": 0, "bytes_added": 0,
         "blocked": None, "error": None, "cancel": False,
-        "current": None, "log": [],
+        "current": None, "log": [], "cursor": 0, "attempts": 1,
+        "paused": False, "pause_kind": None, "pause_reason": None,
+        "pause_requested": False,
         "started": time.time(), "finished": None,
     }
     _job_log(job, f"Started {source} z{zoom_min}–{zoom_max} "
@@ -862,67 +1081,349 @@ def start_download(lat_min, lon_min, lat_max, lon_max, zoom_min, zoom_max,
                   + (f" · labels: {', '.join(labels)}" if labels else ""))
     with _jobs_lock:
         _jobs[job_id] = job
-    t = threading.Thread(target=_run_job, args=(job,), daemon=True)
-    t.start()
-    return dict(job)
+    _persist_job(job, force=True)
+    _launch_job(job)
+    return _public_job(job)
+
+
+def _launch_job(job: dict) -> None:
+    threading.Thread(target=_run_job, args=(job,), daemon=True,
+                     name=f"tile-dl-{job.get('id')}").start()
 
 
 def cancel_download(job_id: str) -> Optional[dict]:
+    """Ask a running pack to stop, or mark a parked paused/cancelled one."""
+    _load_jobs()
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if not job:
+            return None
+        state = job.get("state")
+        if state == "running":
+            job["cancel"] = True
+            job["pause_requested"] = False
+            _job_log(job, "Cancel requested — stopping after the current tile.", "warn")
+        elif state == "paused":
+            # The worker thread already exited; no tile is in flight.
+            job["state"] = "cancelled"
+            job["finished"] = time.time()
+            job["pause_reason"] = None
+            job["paused"] = False
+            _job_log(job, "Cancelled from the Downloads panel.", "warn")
+            _persist_job(job, force=True)
+        return _public_job(job)
+
+
+def pause_download(job_id: str) -> Optional[dict]:
+    """Hold a running pack after the current tile until RESUME."""
+    _load_jobs()
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if not job:
+            return None
+        if job.get("state") != "running":
+            raise RuntimeError(f"This download is {job.get('state')} — nothing to pause")
+        job["pause_requested"] = True
+        _job_log(job, "Pause requested — holding after the current tile.", "info")
+        return _public_job(job)
+
+
+def resume_download(job_id: str) -> Optional[dict]:
+    """Clear an operator pause, or restart a parked (stopped) pack from its cursor."""
+    _load_jobs()
+    with _jobs_lock:
+        job = _jobs.get(job_id)
+        if not job:
+            return None
+        state = job.get("state")
+        if state == "running":
+            if not job.get("pause_requested"):
+                raise RuntimeError("This download is already running")
+            job["pause_requested"] = False
+            _job_log(job, "Resume requested.", "info")
+            return _public_job(job)
+        if state != "paused":
+            raise RuntimeError(f"This download is {state} — use RETRY to start it again")
+        job["state"] = "running"
+        job["cancel"] = False
+        job["pause_requested"] = False
+        job["paused"] = False
+        job["pause_kind"] = None
+        job["pause_reason"] = None
+        job["error"] = None
+        job["finished"] = None
+        job["started"] = time.time()
+        _job_log(job, f"Resumed at tile {int(job.get('cursor') or 0):,} "
+                      f"of {int(job.get('total') or 0):,}.", "success")
+        _persist_job(job, force=True)
+        _launch_job(job)
+        return _public_job(job)
+
+
+def retry_download(job_id: str) -> Optional[dict]:
+    """Re-run a finished/failed/cancelled pack. Cached tiles are skipped, so a
+    retry effectively resumes where the last attempt stopped."""
+    _load_jobs()
     with _jobs_lock:
         job = _jobs.get(job_id)
         if not job:
             return None
         if job.get("state") == "running":
-            job["cancel"] = True
-            _job_log(job, "Cancel requested — stopping after the current tile.", "warn")
-        return {**job, "log": list(job.get("log") or [])}
+            raise RuntimeError("This download is still running")
+        job["attempts"] = int(job.get("attempts") or 1) + 1
+        job["state"] = "running"
+        job["cancel"] = False
+        job["pause_requested"] = False
+        job["paused"] = False
+        job["pause_kind"] = None
+        job["pause_reason"] = None
+        job["error"] = None
+        job["blocked"] = None
+        job["cursor"] = 0
+        job["completed"] = 0
+        job["already_cached"] = 0
+        job["failed"] = 0
+        job["started"] = time.time()
+        job["finished"] = None
+        _job_log(job, f"Retry attempt {job['attempts']} from the Downloads panel.", "warn")
+        _persist_job(job, force=True)
+        _launch_job(job)
+        return _public_job(job)
 
 
-def list_jobs(limit: int = 12) -> list[dict]:
-    """Running jobs first, then the most recent finished jobs."""
-    now = time.time()
+def dismiss_job(job_id: str) -> bool:
+    """Drop a non-running pack from the Downloads panel history."""
+    _load_jobs()
     with _jobs_lock:
-        stale = [jid for jid, job in _jobs.items()
-                 if job.get("state") != "running"
-                 and (job.get("finished") or now) < now - 3600]
-        for jid in stale:
+        job = _jobs.get(job_id)
+        if not job:
+            return False
+        if job.get("state") == "running":
+            raise RuntimeError("Cancel the running download before dismissing it")
+        _jobs.pop(job_id, None)
+    _delete_job_row(job_id)
+    return True
+
+
+def clear_finished_jobs() -> int:
+    """Remove every finished/failed pack from the history. Running packs stay."""
+    _load_jobs()
+    with _jobs_lock:
+        done_ids = [jid for jid, job in _jobs.items()
+                    if job.get("state") != "running"]
+        for jid in done_ids:
             _jobs.pop(jid, None)
+    if done_ids:
+        _delete_job_rows(done_ids)
+    return len(done_ids)
+
+
+def downloads_active() -> bool:
+    """True while a pack is actually downloading (a parked pause is not)."""
+    return _downloads_running()
+
+
+def list_jobs(limit: int = JOB_HISTORY_LIMIT) -> list[dict]:
+    """Running packs first, then paused, then the most recent history.
+
+    Failed, blocked, cancelled and interrupted packs stay listed until the
+    operator dismisses them (done packs expire after a day, failures after a
+    month) so a long pack is never lost to a single network blip.
+    """
+    _load_jobs()
+    with _jobs_lock:
+        # Auto-cache runs are not persisted; keep only the newest two in RAM so
+        # a long session cannot accumulate thousands of finished viewport jobs.
+        autos = [job for job in _jobs.values()
+                 if job.get("label") == "auto" and job.get("state") != "running"]
+        if len(autos) > 2:
+            autos.sort(key=lambda job: -(job.get("started") or 0))
+            for job in autos[2:]:
+                _jobs.pop(job.get("id"), None)
+        jobs = list(_jobs.values())
+        if len(jobs) > JOB_HISTORY_LIMIT * 3:
+            # Keep the panel data honest without letting a pathological number
+            # of runs live in RAM; SQLite keeps the rest.
+            jobs.sort(key=lambda job: -(job.get("started") or 0))
+            for job in jobs[JOB_HISTORY_LIMIT * 2:]:
+                if job.get("state") != "running":
+                    _jobs.pop(job.get("id"), None)
+            jobs = list(_jobs.values())
+        # Successful packs are history, not state: let them age out in a
+        # long-running session (failures stay until dismissed).
+        now = time.time()
+        for jid, job in list(_jobs.items()):
+            if (job.get("state") == "done"
+                    and (job.get("finished") or job.get("started") or now) < now - JOB_RETENTION_DONE):
+                _jobs.pop(jid, None)
+
+    def order(job: dict):
+        state = job.get("state")
+        bucket = 0 if state == "running" else 1 if state == "paused" else 2
+        return (bucket, -(job.get("started") or 0))
+
+    jobs.sort(key=order)
+    out = []
+    auto_done = 0
+    for job in jobs:
+        # Auto-cache jobs are disposable: keep at most two finished ones in the
+        # panel so they cannot crowd out a failed manual pack.
+        if job.get("label") == "auto" and job.get("state") != "running":
+            auto_done += 1
+            if auto_done > 2:
+                continue
+        out.append(job)
+        if len(out) >= max(1, int(limit)):
+            break
+    return [_public_job(job) for job in out]
+
+
+def job_summaries() -> list[dict]:
+    """Compact job list for the shell's completion watcher (no logs).
+
+    The Map view already polls the full list while it is open; this lets the
+    rest of the app notice a pack finishing without shipping megabytes of log.
+    """
+    _load_jobs()
+    with _jobs_lock:
         jobs = list(_jobs.values())
     jobs.sort(key=lambda job: (job.get("state") != "running",
                                -(job.get("started") or 0)))
-    return [{**job, "log": list(job.get("log") or [])} for job in jobs[:limit]]
+    return [{
+        "id": job.get("id"),
+        "state": job.get("state"),
+        "label": job.get("label"),
+        "downloaded": int(job.get("downloaded") or 0),
+        "bytes_added": int(job.get("bytes_added") or 0),
+        "error": job.get("error") or job.get("blocked") or job.get("pause_reason"),
+        "attempts": int(job.get("attempts") or 1),
+        "finished": job.get("finished"),
+    } for job in jobs[:16]]
+
+
+def _public_job(job: dict) -> dict:
+    out = dict(job)
+    log = list(job.get("log") or [])
+    out["log_lines"] = len(log)
+    # The list endpoint is polled every few seconds by the Downloads panel;
+    # finished history is trimmed so a month of packs cannot make each poll
+    # megabytes of JSON. Running packs keep their recent log live.
+    out["log"] = log if job.get("state") == "running" else log[-40:]
+    out.setdefault("cursor", out.get("completed") or 0)
+    out.setdefault("attempts", 1)
+    return out
+
+
+def _pause_hold(job: dict, source: str, stalled_since: float | None) -> bool:
+    """Block while the pack must not talk to the provider.
+
+    Returns True when the download may continue, False when the caller should
+    stop the run (cancelled, or an outage outlasted JOB_PAUSE_TIMEOUT). Tiles
+    consumed while paused would only be counted as failures, which is how a
+    60 s provider cooldown used to burn through the rest of a large pack.
+    """
+    while True:
+        kind = reason = None
+        if job.get("pause_requested"):
+            kind, reason = "operator", "Paused by operator"
+        elif _source_in_cooldown(source):
+            name = TILE_SOURCES.get(source, {}).get("name", source)
+            kind, reason = "source", f"{name} is unreachable — waiting for it to come back"
+        if not kind:
+            if job.get("paused"):
+                job["paused"] = False
+                job["pause_kind"] = None
+                job["pause_reason"] = None
+                _job_log(job, "Resumed.", "success")
+                _persist_job(job, force=True)
+            return True
+        if not job.get("paused"):
+            job["paused"] = True
+            job["pause_kind"] = kind
+            job["pause_reason"] = reason
+            _job_log(job, f"Paused: {reason}"
+                          + ("" if kind == "operator" else " — resumes automatically"),
+                     "info" if kind == "operator" else "warn")
+            _persist_job(job, force=True)
+        if job.get("cancel"):
+            return False
+        # A dead link should not be retried forever: after this long without a
+        # single downloaded tile, park the pack and let the operator RESUME.
+        if (kind != "operator" and stalled_since is not None
+                and time.monotonic() - stalled_since > JOB_PAUSE_TIMEOUT):
+            job["state"] = "paused"
+            _job_log(job, f"No tile downloaded for {int(JOB_PAUSE_TIMEOUT // 60)} min — "
+                          "download parked. Use RESUME in the Downloads panel "
+                          "when the connection is back.", "error")
+            return False
+        time.sleep(JOB_PAUSE_POLL)
 
 
 def _run_job(job: dict) -> None:
     sources = job.get("sources") or [job["source"]]
+    bbox = job["bbox"]
+    zmin, zmax = job["zoom_range"]
+    start_at = int(job.get("cursor") or 0)
+    # Cheap count first (no stat calls) so a 150k-tile pack shows real progress
+    # while the cache tree is walked — on a USB drive that walk can take a
+    # minute, and the panel used to sit at "0/?" the whole time.
+    queued = 0
+    for _src in sources:
+        for z in range(int(zmin), int(zmax) + 1):
+            nx = lon_to_tile(bbox[3], z) - lon_to_tile(bbox[1], z) + 1
+            ny = lat_to_tile(bbox[0], z) - lat_to_tile(bbox[2], z) + 1
+            queued += max(0, nx) * max(0, ny)
+    job["total"] = queued
+    if start_at:
+        _job_log(job, f"{queued:,} tiles in range · resuming at {start_at:,}")
+    elif job.get("attempts", 1) <= 1:
+        _job_log(job, f"{queued:,} tiles queued · checking the local cache…")
     tiles = []
     for src in sources:
-        for t in tiles_in_bbox(*job["bbox"], *job["zoom_range"], src):
+        if job.get("cancel"):
+            break
+        for t in tiles_in_bbox(*bbox, *job["zoom_range"], src):
             t["source"] = src
             tiles.append(t)
     job["total"] = len(tiles)
+    if start_at > len(tiles):
+        start_at = 0
+    job["completed"] = max(int(job.get("completed") or 0), start_at)
     step = max(1, min(200, len(tiles) // 40)) if tiles else 1
-    _job_log(job, f"{len(tiles):,} tiles in range · sources: {', '.join(sources)}")
-    consecutive_failures = 0
+    if not start_at and job.get("attempts", 1) <= 1:
+        _job_log(job, f"{len(tiles):,} tiles in range · sources: {', '.join(sources)}")
+    failures = 0
+    stalled_since = None
     last_progress = time.monotonic()
     try:
-        for i, t in enumerate(tiles):
+        i = start_at
+        while i < len(tiles):
+            t = tiles[i]
+            source = t.get("source") or job["source"]
             if job.get("cancel"):
                 job["state"] = "cancelled"
                 _job_log(job, f"Cancelled at {i}/{len(tiles)} tiles.", "warn")
+                break
+            if not _pause_hold(job, source, stalled_since):
+                if job.get("cancel") and job.get("state") == "running":
+                    job["state"] = "cancelled"
+                    _job_log(job, f"Cancelled at {i}/{len(tiles)} tiles.", "warn")
                 break
             job["current"] = {"z": t["z"], "x": t["x"], "y": t["y"]}
             if t["cached"]:
                 job["already_cached"] += 1
                 job["completed"] = i + 1
+                job["cursor"] = i + 1
                 now = time.monotonic()
                 if job["completed"] % step == 0 or now - last_progress >= 2.0:
                     last_progress = now
                     _job_log(job, f"{job['completed']:,}/{len(tiles):,} · "
                                   f"{job['downloaded']:,} new · {job['already_cached']:,} cached")
+                _persist_job(job)
+                i += 1
                 continue
             try:
-                data = fetch_tile(t["z"], t["x"], t["y"], t.get("source") or job["source"])
+                data = fetch_tile(t["z"], t["x"], t["y"], source)
             except TileBlocked as exc:
                 job["blocked"] = str(exc)
                 job["state"] = "blocked"
@@ -931,47 +1432,62 @@ def _run_job(job: dict) -> None:
             if data:
                 job["downloaded"] += 1
                 job["bytes_added"] += len(data)
-                consecutive_failures = 0
+                failures = 0
+                stalled_since = None
             else:
                 job["failed"] += 1
-                consecutive_failures += 1
+                failures += 1
+                # Only a transport failure (which trips the source cooldown)
+                # counts toward the "dead link" timer; a provider that simply
+                # has no tile at this zoom is normal and must not park the pack.
+                if _source_in_cooldown(source) and stalled_since is None:
+                    stalled_since = time.monotonic()
                 if job["failed"] <= 5 or job["failed"] % 25 == 0:
                     _job_log(job, f"Tile {t['z']}/{t['x']}/{t['y']} failed "
                                   f"({job['failed']} total failures)", "warn")
-                # Bail out fast when the network is clearly gone.
-                if consecutive_failures >= 10 and job["downloaded"] == 0:
+                # Bail out fast when the network is clearly gone. The pause
+                # path above normally catches this first, so this only fires
+                # when the provider answers but sends nothing usable.
+                if failures >= 10 and job["downloaded"] == 0:
                     job["error"] = "Upstream unreachable — no tiles downloaded. Check the connection."
                     job["state"] = "error"
                     _job_log(job, job["error"], "error")
                     break
             job["completed"] = i + 1
+            job["cursor"] = i + 1
             now = time.monotonic()
             if job["completed"] % step == 0 or now - last_progress >= 2.0:
                 last_progress = now
                 _job_log(job, f"{job['completed']:,}/{len(tiles):,} · "
                               f"{job['downloaded']:,} new · {job['already_cached']:,} cached · "
                               f"{job['failed']:,} failed")
+            _persist_job(job)
+            i += 1
     except Exception as exc:  # never leave a job stuck in "running"
         job["error"] = str(exc)
         job["state"] = "error"
         _job_log(job, f"Download error: {exc}", "error")
     finally:
-        job["finished"] = time.time()
-        if job["state"] == "running":
-            job["state"] = "done"
-        if job["state"] == "done":
+        state = job.get("state")
+        if state == "running":
+            job["state"] = state = "done"
+        job["finished"] = time.time() if state in ("done", "error", "blocked", "cancelled") else None
+        job["paused"] = False
+        job["current"] = None
+        if state == "done":
             _job_log(job, f"Finished: {job['downloaded']:,} new · "
                           f"{job['already_cached']:,} already cached · "
                           f"{job['failed']:,} failed · "
                           f"{job['bytes_added'] / 1048576:.1f} MB", "success")
         _invalidate_stats()
-        job["current"] = None
+        _persist_job(job, force=True)
 
 
 def job_status(job_id: str) -> Optional[dict]:
+    _load_jobs()
     with _jobs_lock:
         job = _jobs.get(job_id)
-        return {**job, "log": list(job.get("log") or [])} if job else None
+    return _public_job(job) if job else None
 
 
 def host_reachable(source: str = DEFAULT_SOURCE) -> bool:
@@ -1560,6 +2076,57 @@ def clear_cache(source: Optional[str] = None) -> dict:
     return {"removed": removed, "freed_bytes": freed,
             "freed_mb": round(freed / (1024 * 1024), 2),
             "source": source or "all"}
+
+
+def prune_cache_above(zoom_max_keep: int, source: Optional[str] = None) -> dict:
+    """Delete cached tiles deeper than ``zoom_max_keep`` (keep z <= keep).
+
+    Clearing a source throws away the regional coverage too; pruning lets an
+    operator who over-downloaded a continent keep z0–13 and drop the z14–19
+    street detail. Only numeric zoom directories are touched.
+    """
+    keep = int(zoom_max_keep)
+    if not 0 <= keep <= 22:
+        raise ValueError("Zoom must be between 0 and 22")
+    removed = 0
+    freed = 0
+    targets = [source] if source else list(TILE_SOURCES)
+    for src in targets:
+        base = cache_root() / _safe(src)
+        if not base.exists():
+            continue
+        for child in list(base.iterdir()):
+            try:
+                zoom = int(child.name)
+            except ValueError:
+                continue
+            if zoom <= keep or not child.is_dir():
+                continue
+            for f in list(child.rglob("*")):
+                if not f.is_file():
+                    continue
+                try:
+                    freed += f.stat().st_size
+                    f.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+            for d in sorted(child.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+                if d.is_dir():
+                    try:
+                        d.rmdir()
+                    except OSError:
+                        pass
+            try:
+                child.rmdir()
+            except OSError:
+                pass
+    if removed:
+        _invalidate_mem()
+        _invalidate_stats()
+    return {"removed": removed, "freed_bytes": freed,
+            "freed_mb": round(freed / (1024 * 1024), 2),
+            "zoom": keep, "source": source or "all"}
 
 
 def verify_cache(source: Optional[str] = None, fix: bool = True) -> dict:

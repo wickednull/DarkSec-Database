@@ -4,5 +4,6 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("darksecDesktop", {
   info: () => ipcRenderer.invoke("darksec:info"),
   openExternal: (url) => ipcRenderer.invoke("darksec:open-external", url),
+  openPath: (target) => ipcRenderer.invoke("darksec:open-path", target),
   setZoom: (factor) => ipcRenderer.invoke("darksec:set-zoom", factor),
 });

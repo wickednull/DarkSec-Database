@@ -582,3 +582,220 @@ def test_cache_stats_reports_disk_bytes_and_unknown_dirs(monkeypatch, tmp_path):
     assert sources["custom_legacy"]["disk_bytes"] >= sources["custom_legacy"]["total_bytes"]
 
     tilecache._invalidate_stats()
+
+
+def _wait_job(job_id, timeout=8.0):
+    deadline = time.time() + timeout
+    state = None
+    while time.time() < deadline:
+        state = tilecache_job(job_id)
+        if state and state["state"] != "running":
+            return state
+        time.sleep(0.02)
+    return state
+
+
+def tilecache_job(job_id):
+    from darksec import tilecache
+
+    return tilecache.job_status(job_id)
+
+
+def test_download_job_pauses_while_source_cools_down(tmp_path, monkeypatch):
+    """A 60 s provider cooldown must hold the pack, not burn the remaining tiles."""
+    from darksec import config, tilecache
+
+    monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
+    monkeypatch.setattr(tilecache, "tiles_in_bbox", lambda *a, **k: [
+        {"z": 10, "x": 1 + i, "y": 1, "cached": False} for i in range(5)
+    ])
+    monkeypatch.setattr(tilecache, "JOB_PAUSE_POLL", 0.02)
+    calls = []
+
+    def fetch(*_a, **_k):
+        calls.append(1)
+        return b"\x00" * 200
+
+    monkeypatch.setattr(tilecache, "fetch_tile", fetch)
+    tilecache._mark_source_failure("esri_imagery", OSError("boom"))
+    job = tilecache.start_download(39.0, -99.0, 40.0, -98.0, 10, 10, "esri_imagery")
+    try:
+        deadline = time.time() + 3
+        state = tilecache.job_status(job["id"])
+        while time.time() < deadline and not state.get("paused"):
+            time.sleep(0.01)
+            state = tilecache.job_status(job["id"])
+        assert state["state"] == "running"
+        assert state["paused"] is True
+        assert state["pause_kind"] == "source"
+        assert state["failed"] == 0      # paused tiles are not failures
+        assert state["downloaded"] == 0
+        assert calls == []               # the provider was not contacted at all
+
+        tilecache._clear_source_failure("esri_imagery")
+        state = _wait_job(job["id"])
+        assert state["state"] == "done"
+        assert state["downloaded"] == 5
+        assert state["paused"] is False
+    finally:
+        tilecache._clear_source_failure("esri_imagery")
+        tilecache.cancel_download(job["id"])
+
+
+def test_download_job_can_be_paused_and_resumed(tmp_path, monkeypatch):
+    from darksec import config, tilecache
+
+    monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
+    monkeypatch.setattr(tilecache, "tiles_in_bbox", lambda *a, **k: [
+        {"z": 10, "x": 1 + i, "y": 1, "cached": False} for i in range(200)
+    ])
+    monkeypatch.setattr(tilecache, "JOB_PAUSE_POLL", 0.02)
+
+    def fetch(*_a, **_k):
+        time.sleep(0.005)
+        return b"\x00" * 200
+
+    monkeypatch.setattr(tilecache, "fetch_tile", fetch)
+    job = tilecache.start_download(39.0, -99.0, 40.0, -98.0, 10, 10, "esri_imagery")
+    try:
+        tilecache.pause_download(job["id"])
+        deadline = time.time() + 3
+        state = tilecache.job_status(job["id"])
+        while time.time() < deadline and not state.get("paused"):
+            time.sleep(0.01)
+            state = tilecache.job_status(job["id"])
+        assert state["paused"] is True and state["pause_kind"] == "operator"
+        held = state["completed"]
+        time.sleep(0.15)
+        assert tilecache.job_status(job["id"])["completed"] == held
+
+        tilecache.resume_download(job["id"])
+        state = _wait_job(job["id"])
+        assert state["state"] == "done"
+        assert state["downloaded"] == 200
+    finally:
+        tilecache.cancel_download(job["id"])
+
+
+def test_blocked_pack_stays_listed_and_can_be_retried(tmp_path, monkeypatch):
+    from darksec import config, tilecache
+
+    monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
+    monkeypatch.setattr(tilecache, "tiles_in_bbox", lambda *a, **k: [
+        {"z": 10, "x": 1, "y": 1, "cached": False}
+    ])
+    attempts = {"n": 0}
+
+    def fetch(*_a, **_k):
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise tilecache.TileBlocked("HTTP 403 from esri_imagery")
+        return b"\x00" * 200
+
+    monkeypatch.setattr(tilecache, "fetch_tile", fetch)
+    job = tilecache.start_download(39.0, -99.0, 40.0, -98.0, 10, 10, "esri_imagery")
+    try:
+        state = _wait_job(job["id"])
+        assert state["state"] == "blocked"
+        # The failure remains visible in the Downloads panel.
+        assert any(item["id"] == job["id"] for item in tilecache.list_jobs())
+
+        retried = tilecache.retry_download(job["id"])
+        assert retried["attempts"] == 2
+        state = _wait_job(job["id"])
+        assert state["state"] == "done"
+        assert state["downloaded"] == 1
+        assert state["failed"] == 0
+        assert any(item["id"] == job["id"] for item in tilecache.list_jobs())
+    finally:
+        tilecache.cancel_download(job["id"])
+        tilecache.dismiss_job(job["id"])
+
+
+def test_download_history_survives_restart(tmp_path, monkeypatch):
+    from darksec import config, tilecache
+    from darksec.db import Database
+
+    monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
+    monkeypatch.setattr(tilecache, "tiles_in_bbox", lambda *a, **k: [])
+    job = tilecache.start_download(39.0, -99.0, 40.0, -98.0, 10, 10, "esri_imagery")
+    try:
+        state = _wait_job(job["id"])
+        assert state["state"] == "done"
+        tilecache._persist_job(tilecache.job_status(job["id"]), force=True)
+
+        # Simulate an app restart: the in-memory table is gone.
+        with tilecache._jobs_lock:
+            tilecache._jobs.clear()
+        tilecache._jobs_loaded = False
+        found = next((j for j in tilecache.list_jobs() if j["id"] == job["id"]), None)
+        assert found is not None and found["state"] == "done"
+
+        # A pack that was mid-download when the app died comes back paused.
+        d = Database(config.DB_PATH)
+        try:
+            d.execute("UPDATE tile_jobs SET state='running' WHERE id=?", (job["id"],))
+        finally:
+            d.close()
+        with tilecache._jobs_lock:
+            tilecache._jobs.pop(job["id"], None)
+        tilecache._jobs_loaded = False
+        found = next((j for j in tilecache.list_jobs() if j["id"] == job["id"]), None)
+        assert found is not None
+        assert found["state"] == "paused"
+        assert "restart" in (found["pause_reason"] or "").lower()
+
+        assert tilecache.dismiss_job("missing-job") is False
+    finally:
+        tilecache.cancel_download(job["id"])
+        tilecache.dismiss_job(job["id"])
+
+
+def test_finished_jobs_can_be_dismissed_and_cleared(tmp_path, monkeypatch):
+    from darksec import config, tilecache
+
+    monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
+    monkeypatch.setattr(tilecache, "tiles_in_bbox", lambda *a, **k: [])
+
+    first = tilecache.start_download(39.0, -99.0, 40.0, -98.0, 10, 10, "esri_imagery")
+    second = tilecache.start_download(39.0, -99.0, 40.0, -98.0, 10, 10, "esri_imagery")
+    _wait_job(first["id"])
+    _wait_job(second["id"])
+
+    assert tilecache.dismiss_job(first["id"]) is True
+    assert tilecache.job_status(first["id"]) is None
+    assert tilecache.clear_finished_jobs() >= 1
+    assert tilecache.job_status(second["id"]) is None
+    assert tilecache.dismiss_job("not-a-job") is False
+
+
+def test_prune_cache_above_zoom_keeps_regional_tiles(tmp_path, monkeypatch):
+    import pytest
+
+    from darksec import config, tilecache
+
+    monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
+    deep = tilecache.tile_path(16, 3, 4, "esri_imagery")
+    deep.parent.mkdir(parents=True, exist_ok=True)
+    deep.write_bytes(JPEG)
+    shallow = tilecache.tile_path(10, 1, 2, "esri_imagery")
+    shallow.parent.mkdir(parents=True, exist_ok=True)
+    shallow.write_bytes(JPEG)
+    other = tilecache.tile_path(16, 5, 6, "usgs_topo")
+    other.parent.mkdir(parents=True, exist_ok=True)
+    other.write_bytes(JPEG)
+
+    result = tilecache.prune_cache_above(12, "esri_imagery")
+    assert result["removed"] == 1
+    assert result["freed_bytes"] == len(JPEG)
+    assert result["zoom"] == 12
+    assert not deep.exists()
+    assert shallow.exists()
+    assert other.exists()                       # other sources are untouched
+    assert not deep.parent.parent.exists()      # empty z16 tree is gone
+
+    result = tilecache.prune_cache_above(15)    # every source
+    assert result["removed"] == 1
+    assert not other.exists()
+    with pytest.raises(ValueError):
+        tilecache.prune_cache_above(23)

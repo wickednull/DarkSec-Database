@@ -5786,9 +5786,11 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         return job
 
     @app.get("/api/map/cache/jobs")
-    def cache_jobs():
+    def cache_jobs(summary: int = Query(0, ge=0, le=1)):
         from . import tilecache
-        return {"jobs": tilecache.list_jobs()}
+        if summary:
+            return {"jobs": tilecache.job_summaries()}
+        return {"jobs": tilecache.list_jobs(), "active": tilecache.downloads_active()}
 
     @app.post("/api/map/cache/job/{job_id}/cancel")
     def cache_job_cancel(job_id: str, request: Request):
@@ -5799,6 +5801,68 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         db(request).audit("MAP_CACHE_CANCEL", f"job={job_id} state={job.get('state')}",
                           request.client.host if request.client else "")
         return job
+
+    @app.post("/api/map/cache/job/{job_id}/pause")
+    def cache_job_pause(job_id: str, request: Request):
+        from . import tilecache
+        try:
+            job = tilecache.pause_download(job_id)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if not job:
+            raise HTTPException(status_code=404, detail="Unknown download job")
+        db(request).audit("MAP_CACHE_PAUSE", f"job={job_id}",
+                          request.client.host if request.client else "")
+        return job
+
+    @app.post("/api/map/cache/job/{job_id}/resume")
+    def cache_job_resume(job_id: str, request: Request):
+        from . import tilecache
+        try:
+            job = tilecache.resume_download(job_id)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if not job:
+            raise HTTPException(status_code=404, detail="Unknown download job")
+        db(request).audit("MAP_CACHE_RESUME", f"job={job_id} cursor={job.get('cursor')}",
+                          request.client.host if request.client else "")
+        return job
+
+    @app.post("/api/map/cache/job/{job_id}/retry")
+    def cache_job_retry(job_id: str, request: Request):
+        from . import tilecache
+        try:
+            job = tilecache.retry_download(job_id)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if not job:
+            raise HTTPException(status_code=404, detail="Unknown download job")
+        db(request).audit("MAP_CACHE_RETRY",
+                          f"job={job_id} attempt={job.get('attempts')}",
+                          request.client.host if request.client else "")
+        return job
+
+    @app.delete("/api/map/cache/job/{job_id}")
+    def cache_job_dismiss(job_id: str, request: Request):
+        from . import tilecache
+        try:
+            removed = tilecache.dismiss_job(job_id)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if not removed:
+            raise HTTPException(status_code=404, detail="Unknown download job")
+        db(request).audit("MAP_CACHE_DISMISS", f"job={job_id}",
+                          request.client.host if request.client else "")
+        return {"removed": True}
+
+    @app.post("/api/map/cache/jobs/clear")
+    def cache_jobs_clear(request: Request):
+        """Drop finished/failed history; running packs are left alone."""
+        from . import tilecache
+        removed = tilecache.clear_finished_jobs()
+        db(request).audit("MAP_CACHE_HISTORY_CLEAR", f"removed={removed}",
+                          request.client.host if request.client else "")
+        return {"removed": removed}
 
     @app.get("/api/map/cache/job/{job_id}")
     def cache_job(job_id: str):
@@ -5825,8 +5889,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             base = tilecache.cache_root() / "".join(ch for ch in str(source) if ch.isalnum() or ch in "-_")
             if not base.exists():
                 raise HTTPException(status_code=400, detail="Unknown tile source")
-        if (any(job.get("state") == "running" for job in tilecache.list_jobs())
-                or tilecache.relocations_running()):
+        if tilecache.downloads_active() or tilecache.relocations_running():
             raise HTTPException(status_code=409, detail="Cancel active tile downloads/transfers before verifying the cache")
         result = tilecache.verify_cache(source, fix=True)
         if result.get("removed"):
@@ -5841,11 +5904,36 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             base = tilecache.cache_root() / "".join(ch for ch in str(source) if ch.isalnum() or ch in "-_")
             if not base.exists():
                 raise HTTPException(status_code=400, detail="Unknown tile source")
-        if (any(job.get("state") == "running" for job in tilecache.list_jobs())
-                or tilecache.relocations_running()):
+        if tilecache.downloads_active() or tilecache.relocations_running():
             raise HTTPException(status_code=409, detail="Cancel active tile downloads/transfers before clearing the cache")
         result = tilecache.clear_cache(source)
         result["generation"] = _bump_cache_generation(db(request))
+        return result
+
+    @app.post("/api/map/cache/prune")
+    def cache_prune(request: Request, body: dict = Body(default={})):
+        """Delete cached tiles above a zoom level, keeping the regional coverage."""
+        from . import tilecache
+        try:
+            zoom = int(body.get("zoom"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Zoom level is required")
+        if not 0 <= zoom <= 22:
+            raise HTTPException(status_code=400, detail="Zoom must be between 0 and 22")
+        source = body.get("source") or None
+        if source and source not in tilecache.TILE_SOURCES:
+            base = tilecache.cache_root() / "".join(ch for ch in str(source) if ch.isalnum() or ch in "-_")
+            if not base.exists():
+                raise HTTPException(status_code=400, detail="Unknown tile source")
+        if tilecache.downloads_active() or tilecache.relocations_running():
+            raise HTTPException(status_code=409,
+                                detail="Cancel active tile downloads/transfers before pruning")
+        result = tilecache.prune_cache_above(zoom, source)
+        if result["removed"]:
+            result["generation"] = _bump_cache_generation(db(request))
+        db(request).audit("MAP_CACHE_PRUNE",
+                          f"source={source or 'all'} keep_z={zoom} removed={result['removed']}",
+                          request.client.host if request.client else "")
         return result
 
     # -------------------------------------------------------------- DEM / terrain (offline raster-dem tiles)

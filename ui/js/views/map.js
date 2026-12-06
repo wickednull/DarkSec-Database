@@ -7,7 +7,7 @@ import * as mapGl from "./map-gl.js?v=glyph-3";
 import { store } from "../store.js";
 import {
   h, panel, pageHead, btn, iconBtn, icon, badge, toast, modal, field, input, select,
-  emptyState, loading, fmt, alertStrip, checkbox, confirmDialog,
+  emptyState, loading, fmt, alertStrip, checkbox, confirmDialog, copyText,
 } from "../components.js";
 import * as U from "../units.js";
 import { openRecordForm, deleteRecord } from "../records.js";
@@ -30,6 +30,41 @@ function unproject(x, y) {
   const lon = x * 360 - 180;
   const n = Math.PI - 2 * Math.PI * y;
   return { lat: Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))) * 180 / Math.PI, lon };
+}
+
+/* The map is remounted on every route change, so remember where the operator
+   was looking. Deep links and OPSEC masking always win over the saved view. */
+const MAP_VIEW_KEY = "darksec.map.view";
+
+function readSavedMapView() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(MAP_VIEW_KEY) || "null");
+    if (!raw) return null;
+    const lat = Number(raw.lat), lon = Number(raw.lon), zoom = Number(raw.zoom);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(zoom)) return null;
+    if (Math.abs(lat) > 85.05 || Math.abs(lon) > 180) return null;
+    return { lat, lon, zoom: Math.max(1, Math.min(19, zoom)) };
+  } catch { return null; }
+}
+
+function writeSavedMapView(view) {
+  try {
+    localStorage.setItem(MAP_VIEW_KEY, JSON.stringify({
+      lat: Number(Number(view.lat).toFixed(6)),
+      lon: Number(Number(view.lon).toFixed(6)),
+      zoom: Number(Number(view.zoom).toFixed(3)),
+    }));
+  } catch { /* private mode / storage full */ }
+}
+
+/* Last pack options, so repeat downloads do not need re-entering. */
+const DOWNLOAD_PREFS_KEY = "darksec.map.download";
+
+function readDownloadPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DOWNLOAD_PREFS_KEY) || "null");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch { return {}; }
 }
 
 /* Local geodesic helpers keep measurement responsive while dragging. */
@@ -156,6 +191,7 @@ export async function render(root, params = {}) {
   let downloadJobsHadRunning = false;
   const downloadLogOpen = new Set();
   const downloadLogScroll = new Map();
+  const jobRates = new Map();
   const sourceMeta = {};
   let satTrack = null;
   const satTrackCache = new Map();
@@ -201,11 +237,16 @@ export async function render(root, params = {}) {
   const linkZoom = Number(params.z ?? params.zoom);
   const hasLinkPosition = Number.isFinite(linkLat) && Number.isFinite(linkLon)
     && Math.abs(linkLat) <= 85 && Math.abs(linkLon) <= 180;
-  const startLat = hidePosition ? 20 : (hasLinkPosition ? linkLat : homeLat);
-  const startLon = hidePosition ? 0 : (hasLinkPosition ? linkLon : homeLon);
+  // A deep link beats the remembered view; OPSEC mode never reads or writes it.
+  const savedView = (!hidePosition && !hasLinkPosition && !Number.isFinite(linkZoom))
+    ? readSavedMapView() : null;
+  const startLat = hidePosition ? 20
+    : (hasLinkPosition ? linkLat : (savedView ? savedView.lat : homeLat));
+  const startLon = hidePosition ? 0
+    : (hasLinkPosition ? linkLon : (savedView ? savedView.lon : homeLon));
   const startZoom = hidePosition ? 1.6
     : (Number.isFinite(linkZoom) ? Math.max(1, Math.min(19, linkZoom))
-      : (hasLinkPosition ? 11 : 5));
+      : (hasLinkPosition ? 11 : (savedView ? savedView.zoom : 5)));
   const raster = (layers.raster || []);
   let mbtilesInfo = layers.mbtiles || {};
   const mbArchive = (mbtilesInfo.archives || []).find((a) => a.usable) || {};
@@ -217,7 +258,8 @@ export async function render(root, params = {}) {
   // A regional MBTiles pack is usually nowhere near the configured home
   // position. Center/fit it (and honour its zoom range) so opening a pack does
   // not land the map on an empty area with no tiles.
-  if (mbtilesInfo.raster && !hidePosition && !hasLinkPosition) {
+  if (mbtilesInfo.raster && !hidePosition && !hasLinkPosition
+      && !Number.isFinite(linkZoom) && !savedView) {
     const b = mbArchive.bounds;
     let fit = null;
     if (Array.isArray(b) && b.length === 4 && b.every((v) => Number.isFinite(Number(v)))) {
@@ -480,7 +522,10 @@ export async function render(root, params = {}) {
   const downloadsPanel = panel({
     title: "Downloads", icon: "download",
     body: downloadJobsBox,
-    tools: [btn("REFRESH", { size: "sm", tone: "ghost", onClick: () => loadDownloadJobs() })],
+    tools: [
+      btn("CLEAR HISTORY", { size: "sm", tone: "ghost", onClick: () => clearDownloadHistory() }),
+      btn("REFRESH", { size: "sm", tone: "ghost", onClick: () => loadDownloadJobs() }),
+    ],
   });
   side.insertBefore(downloadsPanel, layersPanel);
   loadDownloadJobs();
@@ -926,43 +971,156 @@ export async function render(root, params = {}) {
     };
   }
 
+  function formatEta(seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return "";
+    if (seconds < 60) return `${Math.round(seconds)}s`;
+    if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+    const hours = Math.floor(seconds / 3600);
+    const mins = Math.round((seconds % 3600) / 60);
+    return `${hours}h ${mins}m`;
+  }
+
+  async function downloadJobAction(job, action, okText) {
+    try {
+      await api.post(`/api/map/cache/job/${encodeURIComponent(job.id)}/${action}`);
+      if (okText) toast(okText, "warn");
+      await loadDownloadJobs();
+    } catch (err) {
+      toast(err.message || `Could not ${action} download`, "error");
+    }
+  }
+
+  async function resumeDownloadJob(job) {
+    try {
+      await api.post(`/api/map/cache/job/${encodeURIComponent(job.id)}/resume`);
+      toast(job.state === "paused" ? "Resuming download" : "Download resumed", "success");
+      await loadDownloadJobs();
+    } catch (err) { toast(err.message || "Could not resume download", "error"); }
+  }
+
+  async function retryDownloadJob(job) {
+    try {
+      await api.post(`/api/map/cache/job/${encodeURIComponent(job.id)}/retry`);
+      toast(`Retrying download — attempt ${(Number(job.attempts) || 1) + 1}`, "warn");
+      await loadDownloadJobs();
+    } catch (err) { toast(err.message || "Could not retry download", "error"); }
+  }
+
+  async function dismissDownloadJob(job) {
+    try {
+      await api.del(`/api/map/cache/job/${encodeURIComponent(job.id)}`);
+      await loadDownloadJobs();
+    } catch (err) { toast(err.message || "Could not remove download", "error"); }
+  }
+
+  async function clearDownloadHistory() {
+    try {
+      const out = await api.post("/api/map/cache/jobs/clear");
+      toast(out.removed
+        ? `Cleared ${out.removed} finished download(s)`
+        : "No finished downloads to clear");
+      await loadDownloadJobs();
+    } catch (err) { toast(err.message || "Could not clear download history", "error"); }
+  }
+
   async function loadDownloadJobs() {
     if (!downloadJobsBox) return;
     try {
       const out = await api.get("/api/map/cache/jobs");
       const jobs = out.jobs || [];
       const running = jobs.filter((job) => job.state === "running");
-      const recent = jobs.filter((job) => job.state !== "running").slice(0, 3);
       downloadJobsBox.replaceChildren();
-      if (!running.length && !recent.length) {
-        downloadJobsBox.appendChild(h("div", { class: "tiny muted", text: "No active or recent downloads." }));
+      if (!jobs.length) {
+        downloadJobsBox.appendChild(h("div", { class: "tiny muted",
+          text: "No downloads yet. Use MANAGE OFFLINE MAP to save an area." }));
         downloading = false;
         return;
       }
-      for (const job of [...running, ...recent]) {
+      const now = Date.now();
+      for (const job of jobs) {
         const total = Number(job.total) || 0;
         const done = Number(job.completed) || 0;
         const pct = total
           ? (done >= total ? 100 : Math.min(99, Math.floor((done / total) * 100)))
           : (job.state === "running" ? 0 : 100);
+        // Throughput/ETA from two polls. Downloads run for hours, so "how long
+        // is left" is the question the panel should answer at a glance.
+        let etaText = "";
+        let speedText = "";
+        const rate = jobRates.get(job.id);
+        if (job.state === "running" && !job.paused) {
+          if (!rate) {
+            jobRates.set(job.id, { done, ts: now });
+          } else if (done > rate.done) {
+            const perSec = (done - rate.done) / ((now - rate.ts) / 1000);
+            if (perSec > 0.01) {
+              speedText = ` · ${perSec >= 10 ? Math.round(perSec) : perSec.toFixed(1)}/s`;
+              if (total > done) {
+                etaText = ` · ETA ${formatEta((total - done) / perSec)}`;
+              }
+            }
+            jobRates.set(job.id, { done, ts: now });
+          }
+        } else {
+          jobRates.delete(job.id);
+        }
+        const startedAt = Number(job.started) || 0;
+        const endedAt = Number(job.finished) || (job.state === "running" ? now / 1000 : 0);
+        const elapsedText = startedAt && endedAt > startedAt
+          ? ` · ${formatEta(endedAt - startedAt)} elapsed` : "";
+        const stateLabel = job.state === "running"
+          ? (job.paused ? "WAITING" : "DOWNLOADING")
+          : String(job.state || "done").toUpperCase();
+        const tone = job.state === "done" ? "green"
+          : job.state === "running" ? "cyan"
+          : job.state === "paused" ? "amber"
+          : job.state === "cancelled" ? "amber" : "red";
+        const note = job.state === "blocked" ? job.blocked
+          : job.state === "error" ? job.error
+          : job.pause_reason || "";
         const bar = h("div", { class: "progress-track" },
           h("div", { class: "bar", style: { width: `${pct}%` } }));
         const logText = (job.log || []).map((line) =>
           `${new Date(Number(line.ts) * 1000).toLocaleTimeString()}  ${line.message}`).join("\n");
-        const cancel = job.state === "running"
-          ? btn("CANCEL", { size: "sm", tone: "danger", onClick: () => cancelDownloadJob(job) })
-          : badge(String(job.state || "done").toUpperCase(),
-                  job.state === "done" ? "green" : job.state === "cancelled" ? "amber" : "red");
-        const sourceName = sourceMeta[job.source]?.name || job.source;
         const logPre = h("pre", { class: "update-log", style: { margin: "6px 0 0", whiteSpace: "pre-wrap", maxHeight: "180px" }, text: logText || "No log entries." });
         logPre.addEventListener("scroll", () => downloadLogScroll.set(job.id, logPre.scrollTop));
+        const actions = h("div", { class: "row gap-6 wrap" });
+        if (job.state === "running") {
+          if (job.paused && job.pause_kind === "operator") {
+            actions.appendChild(btn("RESUME", { size: "sm", tone: "primary",
+              onClick: () => resumeDownloadJob(job) }));
+          } else if (!job.paused) {
+            actions.appendChild(btn("PAUSE", { size: "sm", tone: "ghost",
+              onClick: () => downloadJobAction(job, "pause", "Pause requested — holding after the current tile") }));
+          }
+          actions.appendChild(btn("CANCEL", { size: "sm", tone: "danger", onClick: () => cancelDownloadJob(job) }));
+        } else if (job.state === "paused") {
+          actions.appendChild(btn("RESUME", { size: "sm", tone: "primary", onClick: () => resumeDownloadJob(job) }));
+          actions.appendChild(btn("RETRY", { size: "sm", tone: "ghost", onClick: () => retryDownloadJob(job) }));
+          actions.appendChild(btn("REMOVE", { size: "sm", tone: "ghost", onClick: () => dismissDownloadJob(job) }));
+        } else {
+          if (job.state !== "done" || Number(job.failed) > 0) {
+            actions.appendChild(btn("RETRY", { size: "sm", tone: "primary", onClick: () => retryDownloadJob(job) }));
+          }
+          actions.appendChild(btn("REMOVE", { size: "sm", tone: "ghost", onClick: () => dismissDownloadJob(job) }));
+        }
+        const sourceName = sourceMeta[job.source]?.name || job.source;
+        const title = `${job.label === "auto" ? "Auto-cache" : "Offline pack"} · ${sourceName}`;
+        const attempt = Number(job.attempts) > 1 ? ` · attempt ${Number(job.attempts)}` : "";
+        const meta = `${pct}% · z${job.zoom_range?.[0]}–${job.zoom_range?.[1]} · ` +
+          `${done}/${total || "?"} · ${job.downloaded || 0} new · ` +
+          `${job.already_cached || 0} cached · ${job.failed || 0} failed` +
+          `${Number(job.bytes_added) ? ` · ${fmt.bytes(Number(job.bytes_added))}` : ""}` +
+          `${speedText}${etaText}${elapsedText}`;
         const jobEl = h("div", { class: "col gap-4", style: { borderTop: "1px solid var(--line)", paddingTop: "8px" } },
           h("div", { class: "row gap-6 wrap" },
             h("div", { class: "grow" },
-              h("div", { class: "small", text: `${job.label === "auto" ? "Auto-cache" : "Offline pack"} · ${sourceName}` }),
-              h("div", { class: "tiny muted", text: `${pct}% · z${job.zoom_range?.[0]}–${job.zoom_range?.[1]} · ${done}/${total || "?"} · ${job.downloaded || 0} new · ${job.already_cached || 0} cached · ${job.failed || 0} failed` })),
-            cancel),
+              h("div", { class: "small", text: title + attempt }),
+              h("div", { class: "tiny muted wrap-any", text: meta })),
+            badge(stateLabel, tone)),
           bar,
+          note ? h("div", { class: "tiny", style: { color: tone === "red" ? "var(--red)" : "var(--amber)" }, text: note }) : null,
+          actions,
           h("details", {
             open: downloadLogOpen.has(job.id),
             ontoggle: (e) => {
@@ -970,7 +1128,13 @@ export async function render(root, params = {}) {
               else downloadLogOpen.delete(job.id);
             },
           },
-            h("summary", { class: "tiny muted", text: `Log · ${(job.log || []).length} line(s)` }),
+            h("summary", { class: "row gap-6" },
+              h("span", { class: "tiny muted grow", text: `Log · ${job.log_lines ?? (job.log || []).length} line(s)` }),
+              btn("COPY LOG", { size: "sm", tone: "ghost", onClick: (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                copyText(logText || "No log entries.");
+              } })),
             logPre));
         downloadJobsBox.appendChild(jobEl);
         if (downloadLogOpen.has(job.id)) {
@@ -998,6 +1162,7 @@ export async function render(root, params = {}) {
   }
 
   function openDownloadDialog() {
+    const prefs = readDownloadPrefs();
     const sourceSel = select([], activeSource, { id: "dl-source" });
     const cartoKey = input({
       value: (store.settings || settings).carto_api_key || "",
@@ -1010,15 +1175,16 @@ export async function render(root, params = {}) {
       { value: "5", label: `${U.distKm(5)} radius` }, { value: "10", label: `${U.distKm(10)} radius` },
       { value: "25", label: `${U.distKm(25)} radius` }, { value: "50", label: `${U.distKm(50)} radius` },
       { value: "100", label: `${U.distKm(100)} radius` }, { value: "viewport", label: "Current viewport only" },
-    ], "25");
+    ], ["5", "10", "25", "50", "100", "viewport"].includes(String(prefs.radius)) ? String(prefs.radius) : "25");
     const zoomSel = select([
       { value: "12", label: "Max zoom 12 (regional)" }, { value: "13", label: "Max zoom 13" },
       { value: "14", label: "Max zoom 14" }, { value: "15", label: "Max zoom 15 (street detail)" },
       { value: "16", label: "Max zoom 16 (building detail)" },
-    ], "15");
-    const fullStack = checkbox("Download the full zoom stack (z0 → max) for seamless zooming", true);
+    ], ["12", "13", "14", "15", "16"].includes(String(prefs.zoom)) ? String(prefs.zoom) : "15");
+    const fullStack = checkbox("Download the full zoom stack (z0 → max) for seamless zooming",
+      prefs.fullStack !== false);
     const includeLabels = checkbox("Also download place & road labels (2 transparent overlay layers)",
-      settings.map_labels_overlay !== false);
+      typeof prefs.labels === "boolean" ? prefs.labels : settings.map_labels_overlay !== false);
     const labelsHint = h("div", { class: "tiny muted", text:
       "The map draws Esri place and road labels above the basemap. Without this option they stay online-only, so an offline pack shows terrain and roads but no names. Enabling it roughly triples the tile count, so it can push a large radius past the pack limit." });
     const centerLat = input({ type: "number", step: "0.0001", value: view.lat.toFixed(4) });
@@ -1242,6 +1408,14 @@ export async function render(root, params = {}) {
           zoom_min: zMin, zoom_max: zMax, source, label: "manual",
           include_labels: withLabels,
         });
+        try {
+          localStorage.setItem(DOWNLOAD_PREFS_KEY, JSON.stringify({
+            radius: radiusSel.value,
+            zoom: zoomSel.value,
+            fullStack: fullStack.querySelector("input").checked,
+            labels: includeLabels.querySelector("input").checked,
+          }));
+        } catch { /* private mode / storage full */ }
         if (source !== activeSource) {
           activeSource = source;
           tileCache.clear();
@@ -2976,6 +3150,7 @@ export async function render(root, params = {}) {
   window.addEventListener("offline", onBrowserOffline);
 
   return () => {
+    if (!hidePosition) writeSavedMapView(view);
     disposed = true;
     if (raf) cancelAnimationFrame(raf);
     if (autoPackTimer) clearTimeout(autoPackTimer);

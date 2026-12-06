@@ -53,6 +53,8 @@ let cleanupCurrent = null;
 let clockTimer = null;
 let statusTimer = null;
 let syncTimer = null;
+let tileJobsTimer = null;
+let tileJobStates = null;
 let syncLastSuccess = null;
 let paletteOpen = false;
 let palettePreviousFocus = null;
@@ -107,6 +109,10 @@ async function boot() {
   syncTimer = setInterval(() => {
     if (!document.hidden) pollSync();
   }, 15_000);
+  tileJobsTimer = setInterval(() => {
+    if (!document.hidden) pollTileJobs();
+  }, 8_000);
+  pollTileJobs();
   statusTimer = setInterval(async () => {
     if (document.hidden) return;
     try {
@@ -269,6 +275,9 @@ function bindChrome() {
     } else if (e.key === "/" && !isTyping(e.target)) {
       e.preventDefault();
       openPalette({ search: true });
+    } else if (e.key === "?" && !isTyping(e.target)) {
+      e.preventDefault();
+      openShortcutHelp();
     }
   });
   window.addEventListener("online", () => { pollSync(); toast("Network online — automatic sync resumes"); });
@@ -644,6 +653,29 @@ async function route() {
 
 /* --------------------------------------------------------------- palette */
 
+function openShortcutHelp() {
+  const rows = [
+    ["Ctrl / ⌘ + K", "Open the command palette"],
+    ["/", "Search records, documents, references, frequencies"],
+    ["?", "Show this shortcut list"],
+    ["Esc", "Close the palette, dialog or sidebar"],
+    ["F", "Toggle fullscreen (Map view)"],
+  ];
+  let m = null;
+  const body = h("div", { class: "shortcut-list" },
+    ...rows.map(([keys, what]) => h("div", { class: "shortcut-row" },
+      h("kbd", { text: keys }),
+      h("div", { class: "small", text: what }))),
+    h("div", { class: "tiny muted mt-10", text: "Shortcuts are ignored while typing in a field." }));
+  m = modal({
+    title: "Keyboard shortcuts",
+    sub: "Local console",
+    narrow: true,
+    body,
+    actions: [btn("CLOSE", { tone: "primary", onClick: () => m?.close() })],
+  });
+}
+
 function commandList() {
   const commands = [];
   for (const [id, r] of Object.entries(ROUTES)) {
@@ -661,6 +693,7 @@ function commandList() {
     { type: "ACTION", title: "Lock encrypted vault", subtitle: "Clear keys from memory", icon: "lock", run: lockVault },
     { type: "ACTION", title: "Toggle OPSEC blackout", subtitle: "Mask sensitive fields", icon: "eye", run: () => toggleOpsec(!store.state.opsec) },
     { type: "ACTION", title: "Toggle scanlines", subtitle: "Display effect", icon: "terminal", run: toggleScanlines },
+    { type: "ACTION", title: "Keyboard shortcuts", subtitle: "Every shortcut in the console", icon: "terminal", run: openShortcutHelp },
   );
   return commands;
 }
@@ -675,6 +708,40 @@ async function backupData() {
     const out = await api.post("/api/logistics/backup", {});
     toast(`Backup written: ${out.file}`);
   } catch (err) { toast(err.message || "Backup failed", "error"); }
+}
+
+async function pollTileJobs() {
+  // The Map view polls the full job list while it is open; every other screen
+  // uses this tiny summary so a six-hour pack can finish with a toast instead
+  // of ending silently in the background.
+  let out;
+  try {
+    out = await api.get("/api/map/cache/jobs?summary=1");
+  } catch { return; }
+  const jobs = Array.isArray(out?.jobs) ? out.jobs : [];
+  if (tileJobStates === null) {
+    tileJobStates = new Map(jobs.map((job) => [job.id, job.state]));
+    return;
+  }
+  const onMap = location.hash.startsWith("#/map");
+  for (const job of jobs) {
+    const prev = tileJobStates.get(job.id);
+    tileJobStates.set(job.id, job.state);
+    if (!prev || prev === job.state || prev !== "running" || job.label === "auto") continue;
+    if (onMap) continue; // the Downloads panel is already showing it live
+    if (job.state === "done") {
+      toast(`Offline pack finished — ${Number(job.downloaded || 0).toLocaleString()} new tiles`,
+        "success", 7000);
+    } else if (job.state === "error" || job.state === "blocked") {
+      toast(`Offline pack stopped: ${job.error || job.state}`, "error", 9000);
+    } else if (job.state === "paused") {
+      toast(`Offline pack paused: ${job.error || "waiting for a connection"}`, "warn", 8000);
+    }
+  }
+  if (tileJobStates.size > 80) {
+    const keep = new Set(jobs.map((job) => job.id));
+    for (const id of tileJobStates.keys()) if (!keep.has(id)) tileJobStates.delete(id);
+  }
 }
 
 async function refreshFeeds() {

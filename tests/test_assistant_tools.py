@@ -695,11 +695,14 @@ def test_tile_source_cooldown_suppresses_repeated_fetches(monkeypatch):
 
     monkeypatch.setattr(tilecache.requests, "get", fail)
     monkeypatch.setattr(tilecache, "_throttle", lambda: None)
+    monkeypatch.setattr(tilecache, "FETCH_RETRY_DELAY", 0)
     tilecache._source_offline_until.clear()
     try:
         assert tilecache.fetch_tile(10, 1, 1, "esri_imagery") is None
         assert tilecache.fetch_tile(10, 2, 1, "esri_imagery") is None
-        assert len(calls) == 1
+        # The first call gets one cheap transient retry before the source goes
+        # into cooldown; the second call is suppressed entirely.
+        assert len(calls) == tilecache.FETCH_RETRIES + 1
     finally:
         tilecache._source_offline_until.clear()
 
