@@ -7,9 +7,94 @@ function csrfToken() {
   return m ? decodeURIComponent(m[1]) : "";
 }
 
-const chatSession = { conversationId: null, messages: [], selectedModel: "", think: null, includeContext: false, sending: false, creatingConversation: false, epoch: 0, abortController: null, pendingImages: [], recognizing: false };
+const chatSession = { conversationId: null, messages: [], selectedModel: "", think: null, includeContext: false, sending: false, creatingConversation: false, epoch: 0, abortController: null, pendingImages: [], recognizing: false, imageMode: null, capabilities: [], capsModel: "", autoRead: false };
 
 function nowTs() { return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
+
+function prefGet(key, fallback = "") {
+  try { const v = localStorage.getItem(key); return v == null ? fallback : v; } catch { return fallback; }
+}
+function prefSet(key, value) {
+  try { localStorage.setItem(key, String(value)); } catch {}
+}
+
+// Browser-native speech: no server work, no model, no network. Long replies are
+// split into sentence-sized utterances because Chromium can drop very long ones.
+const speechState = { chunks: [], index: 0, active: false, onState: null };
+function speechVoices() {
+  try { return window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : []; } catch { return []; }
+}
+function preferredVoice() {
+  const name = prefGet("darksec.assistant.voice", "");
+  const list = speechVoices();
+  if (name) {
+    const match = list.find(v => v.name === name);
+    if (match) return match;
+  }
+  return null;
+}
+function speechText(text) {
+  return String(text || "")
+    .replace(/```[\s\S]*?```/g, " Code block omitted. ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/https?:\/\/\S+/g, " link ")
+    .replace(/[#>*_|~]{2,}/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function speechChunks(text) {
+  const clean = speechText(text);
+  if (!clean) return [];
+  const sentences = clean.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [clean];
+  const chunks = [];
+  let buf = "";
+  for (const sentence of sentences) {
+    const next = (buf ? `${buf} ${sentence}` : sentence).trim();
+    if (next.length > 240 && buf) { chunks.push(buf); buf = sentence.trim(); }
+    else buf = next;
+  }
+  if (buf) chunks.push(buf);
+  return chunks.slice(0, 150);
+}
+function notifySpeech(stateName) {
+  try { speechState.onState?.(stateName); } catch {}
+}
+function stopSpeaking() {
+  speechState.active = false;
+  speechState.chunks = [];
+  speechState.index = 0;
+  try { window.speechSynthesis?.cancel(); } catch {}
+  notifySpeech("idle");
+}
+function speakText(text, onState = null) {
+  if (!window.speechSynthesis) { toast("Text-to-speech not supported in this browser", "warn"); return false; }
+  stopSpeaking();
+  const chunks = speechChunks(text);
+  if (!chunks.length) return false;
+  speechState.chunks = chunks;
+  speechState.index = 0;
+  speechState.active = true;
+  speechState.onState = onState;
+  const voice = preferredVoice();
+  const rate = Math.max(0.6, Math.min(1.6, Number(prefGet("darksec.assistant.rate", "1")) || 1));
+  const next = () => {
+    if (!speechState.active) return;
+    if (speechState.index >= speechState.chunks.length) { stopSpeaking(); return; }
+    const utterance = new SpeechSynthesisUtterance(speechState.chunks[speechState.index++]);
+    if (voice) utterance.voice = voice;
+    utterance.rate = rate;
+    utterance.pitch = 1;
+    utterance.onend = () => next();
+    utterance.onerror = () => { if (speechState.active) next(); };
+    try { window.speechSynthesis.speak(utterance); } catch { stopSpeaking(); }
+  };
+  notifySpeech("speaking");
+  next();
+  return true;
+}
 
 async function timedGet(path, ms = 8000) {
   const ctrl = new AbortController();
@@ -122,7 +207,9 @@ export async function render(root) {
   const initialModel = (store.settings?.ollama_model || status?.model || "").trim();
   if (!chatSession.selectedModel && initialModel) chatSession.selectedModel = initialModel;
   if (chatSession.think === null) chatSession.think = false;
+  chatSession.autoRead = prefGet("darksec.assistant.autoRead", "0") === "1";
   const state = chatSession;
+  stopSpeaking();
   root.replaceChildren();
 
   const focusBtn = btn("HIDE PANEL", { tone: "ghost", onClick: () => {
@@ -209,7 +296,7 @@ export async function render(root) {
     followBottom = gap < 80;
   }, { passive: true });
   const intro = h("div", { class: "callout" },
-    h("div", { class: "small", style: { whiteSpace: "pre-wrap" }, text: "Ask for field planning help, SITREP drafting, checklists, triage prompts, comms/logistics planning, map/intel interpretation, or gear/water/food/power reasoning. Attach images for vision models, use the mic for voice input, and review past chats below. I can include a cached app-context snapshot if enabled. I won’t invent live readings." })
+    h("div", { class: "small", style: { whiteSpace: "pre-wrap" }, text: "Ask for field planning help, SITREP drafting, checklists, triage prompts, comms/logistics planning, map/intel interpretation, or gear/water/food/power reasoning. Attach/paste/drop images for vision models; image-capable models can generate pictures, which are saved locally and can be downloaded. MIC handles voice input and READ/READ ALOUD uses local browser speech. I can include a cached app-context snapshot if enabled. I won’t invent live readings." })
   );
   transcript.appendChild(intro);
   for (const m of (state.messages || [])) addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false });
@@ -242,27 +329,91 @@ export async function render(root) {
 
   const promptInput = textarea({ rows: 4, placeholder: "Ask the local survival AI… (Ctrl/Cmd+Enter to send)" });
 
-  // Image attach
+  // Image attach (file picker, camera, clipboard, drag/drop). Large camera
+  // images are downscaled before they reach Ollama so a Pi is not asked to
+  // push/process a 12 megapixel photo for a vision prompt.
+  const MAX_PENDING_IMAGES = 8;
   const fileInput = document.createElement("input");
   fileInput.type = "file";
   fileInput.accept = "image/*";
   fileInput.multiple = true;
   fileInput.style.display = "none";
   document.body.appendChild(fileInput);
+  const cameraInput = document.createElement("input");
+  cameraInput.type = "file";
+  cameraInput.accept = "image/*";
+  cameraInput.setAttribute("capture", "environment");
+  cameraInput.style.display = "none";
+  document.body.appendChild(cameraInput);
   const previewRow = h("div", { class: "row wrap gap-8" });
   const attachBtn = btn("ATTACH IMAGE", { size: "sm", icon: "image", onClick: () => fileInput.click() });
-  fileInput.addEventListener("change", async () => {
-    for (const f of (fileInput.files || [])) {
-      const dataUrl = await new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(String(r.result || ""));
-        r.onerror = () => reject(new Error("read failed"));
-        r.readAsDataURL(f);
-      }).catch(() => null);
+  const cameraBtn = btn("CAMERA", { size: "sm", tone: "ghost", icon: "camera", onClick: () => cameraInput.click() });
+
+  async function imageFileToDataUrl(file) {
+    if (!file || !String(file.type || "").startsWith("image/")) return null;
+    if (file.size > 30 * 1024 * 1024) { toast(`${file.name || "Image"}: too large (max 30 MB)`, "warn"); return null; }
+    const raw = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("read failed"));
+      reader.readAsDataURL(file);
+    }).catch(() => null);
+    if (!raw) return null;
+    // Small files are already cheap; only downscale when it saves real work.
+    if (file.size <= 1.5 * 1024 * 1024) return raw;
+    try {
+      const image = await new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = raw;
+      });
+      const maxSide = 1600;
+      const scale = Math.min(1, maxSide / Math.max(image.width || 1, image.height || 1));
+      if (scale >= 0.999) return raw;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/jpeg", 0.86);
+    } catch {
+      return raw;
+    }
+  }
+
+  async function addImageFiles(files) {
+    for (const file of (files || [])) {
+      if (state.pendingImages.length >= MAX_PENDING_IMAGES) {
+        toast(`Maximum ${MAX_PENDING_IMAGES} images per message`, "warn");
+        break;
+      }
+      const dataUrl = await imageFileToDataUrl(file);
       if (dataUrl) state.pendingImages.push(dataUrl);
     }
-    fileInput.value = "";
     renderPreviews();
+  }
+
+  fileInput.addEventListener("change", async () => { await addImageFiles(fileInput.files); fileInput.value = ""; });
+  cameraInput.addEventListener("change", async () => { await addImageFiles(cameraInput.files); cameraInput.value = ""; });
+  promptInput.addEventListener("paste", async (event) => {
+    const files = [...(event.clipboardData?.files || [])].filter(f => String(f.type || "").startsWith("image/"));
+    if (!files.length) return;
+    event.preventDefault();
+    await addImageFiles(files);
+  });
+  const dropTarget = main;
+  dropTarget.addEventListener("dragover", (event) => {
+    if (![...(event.dataTransfer?.items || [])].some(i => i.type === "file")) return;
+    event.preventDefault();
+    dropTarget.style.outline = "1px dashed var(--acc)";
+  });
+  dropTarget.addEventListener("dragleave", () => { dropTarget.style.outline = ""; });
+  dropTarget.addEventListener("drop", async (event) => {
+    const files = [...(event.dataTransfer?.files || [])].filter(f => String(f.type || "").startsWith("image/"));
+    if (!files.length) return;
+    event.preventDefault();
+    dropTarget.style.outline = "";
+    await addImageFiles(files);
   });
   function renderPreviews() {
     previewRow.replaceChildren();
@@ -282,6 +433,69 @@ export async function render(root) {
   const cancelBtn = btn("CANCEL", { icon: "close", tone: "danger", onClick: cancelSend });
   cancelBtn.style.display = "none";
   const clearBtn = btn("CLEAR", { icon: "trash", tone: "ghost", onClick: () => { state.messages = []; followBottom = true; transcript.replaceChildren(intro); pinBottom(true); } });
+
+  const imageToggle = toggle("Image generation", !!state.imageMode, (v) => {
+    state.imageMode = v;
+    prefSet("darksec.assistant.imageMode", v ? "1" : "0");
+    renderComposerMode();
+  }, { title: "Send prompts to the selected model's image generator instead of chat." });
+  const autoReadToggle = toggle("Read replies aloud", !!state.autoRead, (v) => {
+    state.autoRead = v;
+    prefSet("darksec.assistant.autoRead", v ? "1" : "0");
+    if (!v) stopSpeaking();
+  });
+  const imgWidth = input({ type: "number", min: "64", max: "2048", step: "64", placeholder: "auto", value: prefGet("darksec.assistant.imgW", ""), style: { width: "86px" } });
+  const imgHeight = input({ type: "number", min: "64", max: "2048", step: "64", placeholder: "auto", value: prefGet("darksec.assistant.imgH", ""), style: { width: "86px" } });
+  const imgSteps = input({ type: "number", min: "1", max: "100", step: "1", placeholder: "auto", value: prefGet("darksec.assistant.imgSteps", ""), style: { width: "72px" } });
+  const imgSeed = input({ type: "number", min: "0", max: "4294967295", step: "1", placeholder: "random", value: prefGet("darksec.assistant.imgSeed", ""), style: { width: "110px" } });
+  function saveImagePrefs() {
+    for (const [el, key] of [[imgWidth, "imgW"], [imgHeight, "imgH"], [imgSteps, "imgSteps"], [imgSeed, "imgSeed"]]) {
+      prefSet(`darksec.assistant.${key}`, String(el.value || ""));
+    }
+  }
+  for (const el of [imgWidth, imgHeight, imgSteps, imgSeed]) el.addEventListener("change", saveImagePrefs);
+  function applyImagePreset(width, height, steps) {
+    imgWidth.value = width == null ? "" : String(width);
+    imgHeight.value = height == null ? "" : String(height);
+    imgSteps.value = steps == null ? "" : String(steps);
+    if (steps == null) imgSeed.value = "";
+    saveImagePrefs();
+  }
+  function currentImageOptions() {
+    const out = {};
+    for (const [key, el] of [["width", imgWidth], ["height", imgHeight], ["steps", imgSteps], ["seed", imgSeed]]) {
+      if (String(el.value || "").trim() === "") continue;
+      const value = Number(el.value);
+      if (Number.isFinite(value)) out[key] = value;
+    }
+    return out;
+  }
+  const imageOptionsDetails = h("details", { class: "small", style: { marginTop: "6px", display: "none" } },
+    h("summary", { style: { cursor: "pointer", color: "var(--muted)" }, text: "Image options (optional — smaller/fewer is faster)" }),
+    h("div", { class: "row wrap gap-8 mt-6", style: { alignItems: "center" } },
+      h("label", { class: "tiny muted" }, "WIDTH", imgWidth),
+      h("label", { class: "tiny muted" }, "HEIGHT", imgHeight),
+      h("label", { class: "tiny muted" }, "STEPS", imgSteps),
+      h("label", { class: "tiny muted" }, "SEED", imgSeed)),
+    h("div", { class: "row wrap gap-6 mt-6" },
+      btn("FAST 512", { size: "sm", tone: "ghost", onClick: () => applyImagePreset(512, 512, 4) }),
+      btn("BALANCED 768", { size: "sm", tone: "ghost", onClick: () => applyImagePreset(768, 768, 8) }),
+      btn("MODEL DEFAULT", { size: "sm", tone: "ghost", onClick: () => applyImagePreset(null, null, null) }))
+  );
+  function renderComposerMode() {
+    const image = !!state.imageMode && canImage();
+    promptInput.placeholder = image
+      ? "Describe the picture to generate… (Ctrl/Cmd+Enter)"
+      : "Ask the local survival AI… (Ctrl/Cmd+Enter to send)";
+    const label = sendBtn.querySelector("span");
+    if (label) label.textContent = image ? "GENERATE" : "SEND";
+    const inputEl = imageToggle.querySelector("input");
+    if (inputEl) { inputEl.checked = image; inputEl.setAttribute("aria-checked", image ? "true" : "false"); }
+    imageToggle.style.display = canImage() ? "" : "none";
+    imageOptionsDetails.style.display = image ? "" : "none";
+    if (thinkToggle) thinkToggle.style.display = image ? "none" : "";
+    if (ctxToggle) ctxToggle.style.display = image ? "none" : "";
+  }
 
   // Voice
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -308,12 +522,17 @@ export async function render(root) {
     try { recognition.start(); } catch (e) { toast(e.message, "error"); }
   } });
   const speakBtn = btn("READ ALOUD", { size: "sm", icon: "volume-2", onClick: () => {
-    if (!window.speechSynthesis) { toast("Text-to-speech not supported", "warn"); return; }
+    if (speechState.active) { stopSpeaking(); return; }
     const last = [...state.messages].reverse().find(m => m.role === "assistant");
     if (!last) { toast("No assistant message to read", "warn"); return; }
-    try { window.speechSynthesis.cancel(); } catch {}
-    const u = new SpeechSynthesisUtterance(String(last.content || ""));
-    window.speechSynthesis.speak(u);
+    speakText(String(last.content || ""), (s) => {
+      const label = speakBtn.querySelector("span");
+      if (label) label.textContent = s === "speaking" ? "STOP" : "READ ALOUD";
+      const iconNode = speakBtn.querySelector("svg");
+      if (iconNode) iconNode.innerHTML = s === "speaking"
+        ? '<rect x="5" y="5" width="14" height="14" rx="1"/>'
+        : '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>';
+    });
   } });
 
   function setSending(on) {
@@ -332,6 +551,54 @@ export async function render(root) {
 
   const statusBox = h("div", { class: "col gap-8" });
   const modelBox = h("div", { class: "col gap-8" });
+  const capBadges = h("div", { class: "row wrap gap-6" });
+
+  function canImage() {
+    return (state.capabilities || []).includes("image");
+  }
+  function capTone(cap) {
+    if (cap === "image") return "amber";
+    if (cap === "vision") return "cyan";
+    if (cap === "tools") return "ok";
+    if (cap === "thinking") return "warn";
+    return "";
+  }
+  function renderCapabilityBadges() {
+    const caps = state.capabilities || [];
+    if (!caps.length) {
+      capBadges.replaceChildren(h("span", { class: "tiny muted", text: "Capabilities: not reported by this Ollama model" }));
+    } else {
+      capBadges.replaceChildren(
+        h("span", { class: "tiny muted", text: "CAPABILITIES" }),
+        ...caps.map(cap => badge(String(cap).toUpperCase(), capTone(String(cap)))),
+      );
+    }
+    try { renderComposerMode(); } catch {}
+  }
+  async function loadCapabilities(model) {
+    if (!model) {
+      state.capabilities = [];
+      state.capsModel = "";
+      state.imageMode = false;
+      renderCapabilityBadges();
+      return;
+    }
+    let caps = [];
+    try {
+      const out = await api.get(`/api/assistant/capabilities?model=${encodeURIComponent(model)}`);
+      caps = Array.isArray(out?.capabilities) ? out.capabilities.map(c => String(c || "").toLowerCase()) : [];
+    } catch { caps = []; }
+    const changed = state.capsModel !== model;
+    state.capabilities = caps;
+    state.capsModel = model;
+    if (changed || state.imageMode == null) {
+      const pref = prefGet("darksec.assistant.imageMode", "");
+      const canChat = caps.includes("completion") || caps.includes("tools");
+      state.imageMode = caps.includes("image") && (!canChat || pref !== "0");
+    }
+    renderCapabilityBadges();
+    renderStatus();
+  }
   function renderModelPicker() {
     const names = modelNames();
     if (state.selectedModel && !names.includes(state.selectedModel)) names.unshift(state.selectedModel);
@@ -339,7 +606,13 @@ export async function render(root) {
       ? [{ value: "", label: "Select installed model…" }, ...names.map(n => ({ value: n, label: n }))]
       : [{ value: "", label: "No installed models detected" }];
     const sel = select(opts, state.selectedModel || "");
-    sel.addEventListener("change", () => { state.selectedModel = sel.value; warmModel(sel.value); renderStatus(); });
+    sel.addEventListener("change", () => {
+      state.selectedModel = sel.value;
+      state.imageMode = null;
+      warmModel(sel.value);
+      renderStatus();
+      loadCapabilities(sel.value);
+    });
     modelBox.replaceChildren(
       field("INSTALLED MODEL", sel, names.length ? "Detected from local Ollama (`/api/tags`). Select a model to use for chat." : "Start Ollama and pull a model (e.g. `ollama pull llama3.2`), then click Detect Models."),
       h("div", { class: "row wrap gap-8" },
@@ -347,7 +620,8 @@ export async function render(root) {
         btn("SET AS DEFAULT", { size: "sm", tone: "ghost", icon: "save", onClick: async () => {
           if (!state.selectedModel) return toast("Select a model first", "warn");
           try { await store.saveSettings({ ollama_model: state.selectedModel }); status = { ...(status||{}), model: state.selectedModel }; toast("Default model saved"); renderStatus(); } catch (e) { toast(e.message, "error"); }
-        }}))
+        }})),
+      capBadges
     );
   }
   function renderStatus() {
@@ -358,6 +632,8 @@ export async function render(root) {
       h("div", { class: "tiny muted", text: `Active chat model: ${state.selectedModel || status?.model || "(none selected)"}` }),
       h("div", { class: "tiny muted", text: `Default (settings): ${store.settings?.ollama_model || status?.model || "(none)"}` }),
       h("div", { class: "tiny muted", text: `Timeout: ${status?.timeout_sec || store.settings?.assistant_timeout_sec || 300}s · keep-alive: ${status?.keep_alive || "30m"}` }),
+      h("div", { class: "tiny muted", text: `Capabilities: ${(state.capabilities || []).join(", ") || "not reported"}` }),
+      canImage() ? h("div", { class: "tiny amber", text: "Image-generation model: prompts can produce pictures." }) : null,
       status?.warning ? h("div", { class: "tiny amber", text: status.warning }) : null,
       h("div", { class: "tiny muted", text: `Installed models detected: ${names.length}${names.length ? ` — ${names.slice(0, 5).join(", ")}${names.length > 5 ? "…" : ""}` : ""}` })
     );
@@ -372,6 +648,7 @@ export async function render(root) {
       }
       renderStatus();
       renderModelPicker();
+      loadCapabilities(state.selectedModel);
       if (status?.reachable) toast(`Detected ${names.length} installed model(s)`, names.length ? "ok" : "warn");
       else toast(status?.error || "Ollama not reachable", "error");
     } catch (e) { toast(e.message, "error"); }
@@ -389,11 +666,41 @@ export async function render(root) {
   warmModel(state.selectedModel || status?.model);
 
   function renderImages(images) {
-    const arr = Array.isArray(images) ? images : [];
+    const arr = (Array.isArray(images) ? images : []).filter(Boolean).slice(0, 8);
     if (!arr.length) return null;
-    return h("div", { class: "row wrap gap-6 mt-6" },
-      ...arr.map(p => h("img", { src: imageUrl(p), style: { maxWidth: "180px", maxHeight: "180px", borderRadius: "6px", border: "1px solid var(--border)" } }))
-    );
+    const wrap = h("div", { class: "row wrap gap-8 mt-6" });
+    for (const p of arr) {
+      const src = imageUrl(p);
+      const isData = src.startsWith("data:");
+      const name = isData ? "delamain-image.png" : (p.split("/").pop() || "delamain-image.png");
+      const img = h("img", {
+        src, alt: "Delamain image", loading: "lazy", decoding: "async",
+        style: { maxWidth: "min(100%, 420px)", maxHeight: "320px", objectFit: "contain",
+                 borderRadius: "6px", border: "1px solid var(--border)", background: "rgba(0,0,0,.2)", cursor: "zoom-in" },
+        title: "Click to enlarge",
+      });
+      img.addEventListener("click", () => {
+        const overlay = h("div", {
+          style: { position: "fixed", inset: "0", zIndex: "10000", background: "rgba(0,0,0,.88)",
+                   display: "grid", placeItems: "center", padding: "24px", cursor: "zoom-out" },
+        }, h("img", { src, alt: "Delamain image", style: { maxWidth: "94vw", maxHeight: "92vh", objectFit: "contain" } }));
+        overlay.addEventListener("click", () => overlay.remove());
+        document.body.appendChild(overlay);
+      });
+      const href = isData ? src : `${src}/download`;
+      const save = h("a", { class: "btn btn-ghost btn-sm", href, download: name, title: `Save ${name}` }, "SAVE");
+      const copy = btn("COPY PATH", { size: "sm", tone: "ghost", onClick: async () => {
+        try { await navigator.clipboard.writeText(isData ? name : p); toast("Image path copied", "ok"); }
+        catch { toast("Could not copy image path", "warn"); }
+      } });
+      wrap.appendChild(h("figure", { style: { margin: "0", maxWidth: "min(100%, 420px)" } },
+        img,
+        h("figcaption", { class: "row wrap gap-6 mt-4", style: { alignItems: "center" } },
+          h("span", { class: "tiny muted", style: { overflowWrap: "anywhere" }, text: name }),
+          save, copy)
+      ));
+    }
+    return wrap;
   }
 
   function addMsg(role, content, meta = "", images = [], opts = {}) {
@@ -429,7 +736,8 @@ export async function render(root) {
           toast(`Saved to encrypted vault (#${res.id})`, "ok");
         } catch (e) { toast(e.message || "Unlock the vault to save chat logs", "error"); }
       } });
-      box.appendChild(h("div", { class: "row wrap gap-6 mt-6" }, saveBtn));
+      const readBtn = btn("READ", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => speakText(String(content || "")) });
+      box.appendChild(h("div", { class: "row wrap gap-6 mt-6" }, readBtn, saveBtn));
     }
     const imgs = renderImages(images);
     if (imgs) box.appendChild(imgs);
@@ -585,9 +893,10 @@ export async function render(root) {
       h("div", { class: "assistant-composer" },
         field("PROMPT", promptInput),
         previewRow,
-        h("div", { class: "row wrap gap-12 mt-6" }, ctxToggle, thinkToggle),
+        h("div", { class: "row wrap gap-12 mt-6" }, ctxToggle, thinkToggle, imageToggle, autoReadToggle),
+        imageOptionsDetails,
         h("div", { class: "row wrap gap-8 mt-6", style: { justifyContent: "flex-end" } },
-          attachBtn, micBtn, speakBtn, clearBtn, cancelBtn, sendBtn)
+          attachBtn, cameraBtn, micBtn, speakBtn, clearBtn, cancelBtn, sendBtn)
       )
     )
   }));
@@ -613,13 +922,53 @@ export async function render(root) {
     body: h("div", { class: "quick-grid" }, ...quick.map(([label, text]) => btn(label, { tone: "ghost", size: "sm", class: "quick-btn", onClick: () => { promptInput.value = text; promptInput.focus(); } })))
   }));
   side.appendChild(panel({ title: "Model", icon: "cpu", cls: "assistant-side-panel", body: modelBox }));
+
+  const voiceSel = select([{ value: "", label: "Loading browser voices…" }], prefGet("darksec.assistant.voice", ""));
+  const rateSel = select([
+    { value: "0.85", label: "Slower (0.85×)" },
+    { value: "1", label: "Normal (1×)" },
+    { value: "1.15", label: "Faster (1.15×)" },
+    { value: "1.3", label: "Fast (1.3×)" },
+  ], prefGet("darksec.assistant.rate", "1"));
+  function fillVoiceSelect() {
+    const current = prefGet("darksec.assistant.voice", "");
+    voiceSel.replaceChildren(h("option", { value: "", text: "System default" }));
+    for (const v of speechVoices()) {
+      voiceSel.appendChild(h("option", { value: v.name, text: `${v.name}${v.lang ? ` · ${v.lang}` : ""}` }));
+    }
+    voiceSel.value = current;
+  }
+  voiceSel.addEventListener("change", () => prefSet("darksec.assistant.voice", voiceSel.value || ""));
+  rateSel.addEventListener("change", () => prefSet("darksec.assistant.rate", rateSel.value || "1"));
+  let voicesChangedBound = false;
+  function bindVoicesChanged() {
+    if (voicesChangedBound || !window.speechSynthesis) return;
+    voicesChangedBound = true;
+    try { window.speechSynthesis.addEventListener("voiceschanged", fillVoiceSelect); } catch {}
+  }
+  fillVoiceSelect();
+  bindVoicesChanged();
+  side.appendChild(panel({
+    title: "Voice", icon: "volume-2", cls: "assistant-side-panel",
+    body: h("div", { class: "col gap-8" },
+      field("OUTPUT VOICE", voiceSel, "Uses the browser's installed voices; no extra model is loaded."),
+      field("SPEECH RATE", rateSel),
+      h("div", { class: "row wrap gap-6" },
+        btn("TEST VOICE", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => speakText("NightWatch voice check. Delamain is ready.") }),
+        btn("STOP", { size: "sm", tone: "ghost", icon: "volume-x", onClick: stopSpeaking })),
+      h("div", { class: "tiny muted", text: "MIC uses browser speech recognition where available; its offline behavior depends on the browser, so judge it against your OPSEC posture." }))
+  }));
   side.appendChild(panel({ title: "Connection", icon: "info", cls: "assistant-side-panel", body: statusBox }));
+  // Capabilities are fetched after the composer exists so the image-mode
+  // toggle can be updated without touching uninitialized controls.
+  loadCapabilities(state.selectedModel);
+
   side.appendChild(panel({
     title: "Local Setup", icon: "settings", cls: "assistant-side-panel",
     body: h("div", { class: "col gap-6 small" },
       h("div", { class: "muted", text: "1. Install/start Ollama locally." }),
       h("div", { class: "muted", text: "2. Pull a model (example: `ollama pull llama3.2` or another model you trust)." }),
-      h("div", { class: "muted", text: "3. Use ATTACH IMAGE for vision models, MIC for voice input, READ ALOUD for speech output." }),
+      h("div", { class: "muted", text: "3. Vision models read attached images. Models reporting an image capability get a GENERATE mode and save their pictures locally. MIC/READ use browser speech." }),
       h("div", { class: "callout amber tiny", text: "Safety: AI guidance can be wrong. Verify critical medical, navigation, legal, and hazard decisions against training, authoritative references, and real conditions." }),
     )
   }));
@@ -693,6 +1042,12 @@ export async function render(root) {
     if (state.sending) return;
     const model = state.selectedModel || store.settings?.ollama_model || status?.model || "";
     if (!model) { toast("Select an installed model first (Detect Models)", "warn"); return; }
+    // Make sure the capability probe finished before deciding chat vs image.
+    // The backend caches /api/show, so a racing duplicate is a cheap cache hit.
+    if (state.capsModel !== model) {
+      try { await loadCapabilities(model); } catch {}
+    }
+    const imageMode = !!state.imageMode && canImage();
     // Ensure a conversation exists. If encrypted history is locked or the
     // vault is unconfigured, continue without persistence instead of blocking
     // the operator's question.
@@ -711,7 +1066,7 @@ export async function render(root) {
     }
     let pending = null;
     let pendingTicker = null;
-    let stage = "Building context and connecting…";
+    let stage = imageMode ? "Connecting to the image model…" : "Building context and connecting…";
     const startedAt = Date.now();
     const controller = new AbortController();
     state.abortController = controller;
@@ -738,7 +1093,9 @@ export async function render(root) {
       promptInput.value = "";
       state.pendingImages = [];
       renderPreviews();
-      const waitNote = state.think ? " Thinking/reasoning is enabled and can take much longer on CPU." : "";
+      const waitNote = imageMode
+        ? " Image generation is CPU/GPU heavy and can take several minutes."
+        : (state.think ? " Thinking/reasoning is enabled and can take much longer on CPU." : "");
       const paintWait = () => {
         if (!pending) return;
         const secs = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
@@ -748,8 +1105,17 @@ export async function render(root) {
       paintWait();
       transcript.appendChild(pending); pinBottom(true);
       pendingTicker = setInterval(paintWait, 1000);
-      const payload = { prompt: text || "Describe the attached image.", history: priorHistory, model, think: !!state.think, conversation_id: state.conversationId, images: sentImages };
-      if (state.includeContext) {
+      const payload = {
+        prompt: text || (imageMode ? "Generate an image." : "Describe the attached image."),
+        history: imageMode ? [] : priorHistory,
+        model,
+        think: imageMode ? false : !!state.think,
+        mode: imageMode ? "image" : "chat",
+        conversation_id: state.conversationId,
+        images: sentImages,
+      };
+      if (imageMode) payload.image_options = currentImageOptions();
+      if (!imageMode && state.includeContext) {
         stage = "Collecting cached app context…"; paintWait();
         payload.context = await buildContext();
       }
@@ -778,6 +1144,7 @@ export async function render(root) {
           const reader = resp.body.getReader();
           const decoder = new TextDecoder();
           let buf = "", content = "", thinking = "", hadError = null, doneData = null, toolEvents = [];
+          let generatedImages = [], imageProgress = null;
           while (true) {
             const { value, done } = await reader.read();
             touch();
@@ -833,24 +1200,46 @@ export async function render(root) {
                 toolEvents.push({ name: evt.name, result: evt.result });
                 const secs = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
                 ui.meta.textContent = `running ${evt.name || "tool"} · ${secs}s`;
+              } else if (evt.type === "image_progress") {
+                const secs = Math.max(0, Math.round((Date.now() - startedAt) / 1000));
+                if (!imageProgress) {
+                  imageProgress = h("progress", { max: 100, value: 0, style: { width: "100%", marginTop: "8px" } });
+                  ui.box.appendChild(imageProgress);
+                }
+                imageProgress.max = Number(evt.total) || 100;
+                imageProgress.value = Number(evt.completed) || 0;
+                ui.meta.textContent = `generating image · ${evt.completed || 0}/${evt.total || "?"} steps · ${secs}s`;
+                pinBottom();
+              } else if (evt.type === "image") {
+                const path = evt.path || "";
+                if (path && !generatedImages.includes(path)) generatedImages.push(path);
+                ui.meta.textContent = "image received · saving…";
+                pinBottom();
               } else if (evt.type === "done") {
                 doneData = evt; content = evt.content || content; thinking = evt.thinking || thinking;
                 if (Array.isArray(evt.tools) && evt.tools.length) toolEvents = evt.tools;
+                for (const path of (evt.images || [])) {
+                  if (path && !generatedImages.includes(path)) generatedImages.push(path);
+                }
               }
             }
           }
           if (state.epoch !== epoch) return;
-          if (hadError && !String(content).trim()) throw new Error(hadError);
-          const finalContent = String(content || "").trim() || "(model returned empty content)";
+          if (hadError && !String(content).trim() && !generatedImages.length) throw new Error(hadError);
+          try { imageProgress?.remove(); } catch {}
+          const finalContent = String(content || "").trim() || (generatedImages.length ? "Generated image." : "(model returned empty content)");
           const truncNote = (doneData?.truncated || doneData?.done_reason === "length") ? " · truncated (increase Context or Max reply tokens)" : "";
           try {
             const html = renderMarkdown(finalContent);
             if (typeof html === "string") ui.body.innerHTML = html;
             else ui.body.textContent = finalContent;
           } catch { ui.body.textContent = finalContent; }
+          const imageNode = renderImages(generatedImages);
+          if (imageNode) ui.box.appendChild(imageNode);
           ui.meta.textContent = `${nowTs()}${truncNote}`;
-          state.messages.push({ role: "assistant", content: finalContent, meta: ui.meta.textContent, images: [] });
+          state.messages.push({ role: "assistant", content: finalContent, meta: ui.meta.textContent, images: generatedImages.slice() });
           if (state.messages.length > 200) state.messages = state.messages.slice(-160);
+          if (state.autoRead && !generatedImages.length) speakText(finalContent);
           if (thinking && String(thinking).trim()) {
             const details = h("details", { class: "small", style: { marginTop: "8px" } },
               h("summary", { style: { cursor: "pointer", color: "var(--muted)" }, text: "Model thinking/reasoning" }),
@@ -884,11 +1273,13 @@ export async function render(root) {
         touch();
         const res = await api.post("/api/assistant/chat", payload, { signal: controller.signal });
         if (state.epoch !== epoch) return;
-        const content = (res?.content || "").trim() || "(model returned empty content)";
+        const resImages = Array.isArray(res?.images) ? res.images.filter(Boolean) : [];
+        const content = (res?.content || "").trim() || (resImages.length ? "Generated image." : "(model returned empty content)");
         const truncNote = (res?.truncated || res?.done_reason === "length") ? " · truncated (increase Context or Max reply tokens)" : "";
         try { pending?.remove(); } catch {}
         pending = null;
-        addMsg("assistant", content, `${nowTs()}${truncNote}`, [], { record: true });
+        addMsg("assistant", content, `${nowTs()}${truncNote}`, resImages, { record: true });
+        if (state.autoRead && !resImages.length) speakText(content);
         if (res?.thinking && String(res.thinking).trim()) {
           const details = h("details", { class: "small", style: { marginTop: "8px" } },
             h("summary", { style: { cursor: "pointer", color: "var(--muted)" }, text: "Model thinking/reasoning" }),
@@ -906,7 +1297,9 @@ export async function render(root) {
       try { pending?.remove(); } catch {}
       if (state.epoch !== epoch) return;
       if (e?.name === "TimeoutError") {
-        const msg = `No activity from Ollama for ${timeoutSec}s. The model may still be loading or the prompt may be too large. Raise Timeout in Settings if CPU inference is slow.`;
+        const msg = imageMode
+          ? `No activity from Ollama for ${timeoutSec}s. Image generation is very heavy on CPU; try a smaller width/height, fewer steps, or raise Timeout in Settings.`
+          : `No activity from Ollama for ${timeoutSec}s. The model may still be loading or the prompt may be too large. Raise Timeout in Settings if CPU inference is slow.`;
         try { addMsg("assistant", `**Timeout:** ${msg}`, "", [], { record: false }); } catch {}
         toast(msg, "error");
       } else if (e?.name === "AbortError" || /aborted|AbortError/i.test(String(e?.message || e || ""))) {
@@ -937,5 +1330,8 @@ export async function render(root) {
   // Restore sending UI state if a request is still in flight.
   if (state.sending) { try { setSending(true); } catch {} }
 
-  return () => { try { window.removeEventListener("darksec:assistant-update", onUpdate); } catch {} };
+  return () => {
+    try { window.removeEventListener("darksec:assistant-update", onUpdate); } catch {}
+    stopSpeaking();
+  };
 }

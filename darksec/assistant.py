@@ -45,6 +45,17 @@ _TAGS_TTL = 5.0
 _TAGS_CACHE: dict[str, tuple[float, dict]] = {}
 _TAGS_LOCK = threading.Lock()
 
+# /api/show is cheap but the UI changes models and re-renders often. Cache
+# capabilities per daemon/model so text-only chat never pays for a probe on
+# every turn.
+_CAPS_TTL = 60.0
+_CAPS_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+_CAPS_LOCK = threading.Lock()
+_IMAGE_CAPABILITY_ALIASES = {
+    "image", "image-generation", "image_generation", "text-to-image",
+    "text_to_image", "diffusion", "image-gen", "image_gen",
+}
+
 
 def _settings(db: Database) -> dict:
     s = db.all_settings()
@@ -135,12 +146,100 @@ def status(db: Database, fresh: bool = False) -> dict:
     if cfg["model"] and cfg["model"] not in names:
         # keep configured, but warn
         out["warning"] = f"Configured model '{cfg['model']}' not found in Ollama tags."
+    # Capabilities are fetched separately (/api/assistant/capabilities) so a
+    # slow /api/show probe can never delay the assistant screen itself.
+    out["capabilities"] = []
+    out["image_model"] = False
+    out["vision_model"] = False
     return out
+
+
+def _normalize_capabilities(raw: Any) -> list[str]:
+    caps: list[str] = []
+    for item in raw or []:
+        if isinstance(item, dict):
+            item = item.get("name") or item.get("capability") or item.get("type") or ""
+        text = str(item or "").strip().lower()
+        if not text:
+            continue
+        if text in _IMAGE_CAPABILITY_ALIASES:
+            text = "image"
+        if text not in caps:
+            caps.append(text)
+    return caps
+
+
+def model_capabilities(db: Database, model: str | None = None,
+                       fresh: bool = False) -> dict:
+    """Read /api/show capabilities (completion, vision, tools, thinking, image).
+
+    The image capability is what Ollama uses to route prompts to /api/generate
+    for diffusion models. Results are cached briefly because the UI probes the
+    selected model and every chat turn would otherwise add a daemon round-trip.
+    """
+    cfg = _settings(db)
+    use_model = (model or cfg["model"]).strip()
+    if not use_model:
+        return {"ok": False, "model": "", "capabilities": [], "image": False,
+                "vision": False, "tools": False, "thinking": False,
+                "error": "No model selected."}
+    if not cfg["enabled"]:
+        return {"ok": False, "model": use_model, "capabilities": [], "image": False,
+                "vision": False, "tools": False, "thinking": False,
+                "error": "Assistant disabled in settings."}
+    key = (cfg["base_url"], use_model)
+    now = time.monotonic()
+    if not fresh:
+        with _CAPS_LOCK:
+            hit = _CAPS_CACHE.get(key)
+            if hit and now - hit[0] < _CAPS_TTL:
+                return dict(hit[1])
+    data: dict = {}
+    error: str | None = None
+    timeout = max(1.0, min(5.0, float(cfg["timeout"])))
+    # Different Ollama versions accept "name" or "model" for /api/show. Try the
+    # current spelling first, then the legacy one.
+    for body in ({"name": use_model}, {"model": use_model}):
+        try:
+            resp = requests.post(f"{cfg['base_url']}/api/show", headers=UA,
+                                 data=json.dumps(body), timeout=timeout)
+            if resp.status_code in (400, 404, 422) and "name" in body:
+                continue
+            resp.raise_for_status()
+            data = resp.json() if resp.content else {}
+            break
+        except requests.exceptions.HTTPError as exc:
+            status_code = getattr(getattr(exc, "response", None), "status_code", 0)
+            if "name" in body and status_code in (400, 404, 422):
+                continue
+            error = f"Ollama /api/show failed: {str(exc)[:300]}"
+            break
+        except Exception as exc:
+            error = f"Ollama /api/show failed: {type(exc).__name__}: {str(exc)[:300]}"
+            break
+    if error:
+        out = {"ok": False, "model": use_model, "capabilities": [], "image": False,
+               "vision": False, "tools": False, "thinking": False,
+               "error": error, "checked_at": utcnow()}
+    else:
+        caps = _normalize_capabilities(data.get("capabilities"))
+        out = {
+            "ok": True, "model": use_model, "capabilities": caps,
+            "image": "image" in caps,
+            "vision": "vision" in caps,
+            "tools": "tools" in caps,
+            "thinking": "thinking" in caps,
+            "details": data.get("details") or data.get("model_info") or {},
+            "error": None, "checked_at": utcnow(),
+        }
+    with _CAPS_LOCK:
+        _CAPS_CACHE[key] = (now, out)
+    return dict(out)
 
 
 def list_models(db: Database, fresh: bool = False) -> dict:
     st = status(db, fresh=fresh)
-    return {"ok": st.get("reachable", False), "models": st.get("models", []), "base_url": st.get("base_url"), "configured_model": st.get("model"), "error": st.get("error"), "warning": st.get("warning")}
+    return {"ok": st.get("reachable", False), "models": st.get("models", []), "base_url": st.get("base_url"), "configured_model": st.get("model"), "capabilities": st.get("capabilities", []), "image_model": st.get("image_model", False), "vision_model": st.get("vision_model", False), "error": st.get("error"), "warning": st.get("warning")}
 
 
 def warm(db: Database, model: str | None = None) -> dict:
@@ -320,8 +419,18 @@ def save_image(data: str) -> str | None:
         raw = base64.b64decode(b64, validate=False)
     except Exception:
         return None
-    if not raw:
+    if not raw or len(raw) > 25 * 1024 * 1024:
         return None
+    # Keep the extension honest when the model returns raw base64 without a
+    # media-type header.
+    if raw.startswith(b"\xff\xd8\xff"):
+        ext = ".jpg"
+    elif raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        ext = ".png"
+    elif raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        ext = ".webp"
+    elif raw.startswith((b"GIF87a", b"GIF89a")):
+        ext = ".gif"
     try:
         _config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         name = f"assistant_{uuid.uuid4().hex}{ext}"
@@ -355,6 +464,175 @@ def _to_base64_image(value: Any) -> str | None:
         return s
     except Exception:
         return None
+
+
+def _image_request_payload(cfg: dict, use_model: str, prompt: str, stream: bool,
+                           options: dict | None = None,
+                           images: list | None = None) -> dict:
+    """Build /api/generate parameters for an image-capable Ollama model.
+
+    Only sane, explicitly supplied size/step/seed values are forwarded so the
+    model's own defaults stay in charge (and a typo cannot ask for a 16k image
+    on a Pi).
+    """
+    opts = options if isinstance(options, dict) else {}
+    payload: dict = {
+        "model": use_model,
+        "prompt": prompt,
+        "stream": bool(stream),
+        "keep_alive": cfg["keep_alive"],
+    }
+    for key, lo, hi in (("width", 64, 2048), ("height", 64, 2048), ("steps", 1, 100)):
+        try:
+            value = int(opts.get(key))
+        except (TypeError, ValueError):
+            continue
+        if lo <= value <= hi:
+            payload[key] = value
+    try:
+        seed = int(opts.get("seed"))
+        if 0 <= seed <= 2**32 - 1:
+            payload.setdefault("options", {})["seed"] = seed
+    except (TypeError, ValueError):
+        pass
+    if images:
+        encoded = [b for b in (_to_base64_image(x) for x in images) if b]
+        if encoded:
+            payload["images"] = encoded[:4]
+    return payload
+
+
+def _generated_image_values(data: dict) -> list[str]:
+    """Ollama has used singular image and plural images across versions."""
+    out: list[str] = []
+    for key in ("image", "images"):
+        value = data.get(key) if isinstance(data, dict) else None
+        if isinstance(value, str) and value.strip():
+            out.append(value)
+        elif isinstance(value, list):
+            out.extend(v for v in value if isinstance(v, str) and v.strip())
+    return out
+
+
+def _image_url(path: str) -> str:
+    return f"/api/assistant/image/{Path(path).name}"
+
+
+def image_stream(db: Database, prompt: str, model: str | None = None,
+                 options: dict | None = None, images: list | None = None):
+    """Yield progress/image/done events for a diffusion model via /api/generate."""
+    cfg = _settings(db)
+    use_model = (model or cfg["model"]).strip()
+    if not cfg["enabled"]:
+        yield {"type": "error", "error": "Assistant is disabled in settings."}
+        return
+    if not use_model:
+        yield {"type": "error", "error": "No Ollama model configured."}
+        return
+    payload = _image_request_payload(cfg, use_model, prompt, True, options, images)
+    final_model = use_model
+    saved: list[str] = []
+    content = ""
+    last_progress: tuple[int, int] | None = None
+    try:
+        with requests.post(f"{cfg['base_url']}/api/generate", headers=UA,
+                           data=json.dumps(payload), timeout=cfg["timeout"],
+                           stream=True) as resp:
+            resp.raise_for_status()
+            for raw in resp.iter_lines(decode_unicode=True):
+                if not raw:
+                    continue
+                try:
+                    data = json.loads(raw)
+                except Exception:
+                    continue
+                if isinstance(data, dict) and data.get("error"):
+                    yield {"type": "error", "error": str(data.get("error"))[:400],
+                           "model": final_model}
+                    return
+                if isinstance(data, dict) and data.get("model"):
+                    final_model = data.get("model") or final_model
+                if isinstance(data, dict) and data.get("response"):
+                    content += str(data.get("response"))
+                try:
+                    completed = int(data.get("completed"))
+                    total = int(data.get("total"))
+                except (TypeError, ValueError):
+                    completed = total = None
+                if completed is not None and total is not None and total > 0 \
+                        and (completed, total) != last_progress:
+                    last_progress = (completed, total)
+                    yield {"type": "image_progress", "completed": completed,
+                           "total": total, "model": final_model}
+                for value in _generated_image_values(data):
+                    path = save_image(value)
+                    if not path or path in saved:
+                        continue
+                    saved.append(path)
+                    yield {"type": "image", "path": path, "url": _image_url(path),
+                           "model": final_model}
+                if isinstance(data, dict) and data.get("done"):
+                    text = content.strip()
+                    if not text:
+                        text = "Generated image." if saved else "The model did not return an image."
+                    yield {
+                        "type": "done", "ok": True, "model": final_model,
+                        "content": text, "thinking": "", "thinking_present": False,
+                        "images": saved, "image_urls": [_image_url(p) for p in saved],
+                        "done_reason": data.get("done_reason"),
+                        "truncated": False, "note": "",
+                        "total_duration": data.get("total_duration"),
+                        "eval_count": data.get("eval_count"),
+                        "tools": [], "created_at": utcnow(),
+                    }
+                    return
+        text = content.strip() or ("Generated image." if saved else "The model did not return an image.")
+        yield {"type": "done", "ok": True, "model": final_model, "content": text,
+               "thinking": "", "thinking_present": False, "images": saved,
+               "image_urls": [_image_url(p) for p in saved], "tools": [],
+               "created_at": utcnow()}
+    except requests.exceptions.Timeout:
+        yield {"type": "error", "model": final_model,
+               "error": "Image generation timed out. Image models are CPU/GPU heavy; "
+                        "try a smaller size or fewer steps."}
+    except Exception as exc:
+        yield {"type": "error", "model": final_model,
+               "error": f"{type(exc).__name__}: {str(exc)[:400]}"}
+
+
+def image_generate(db: Database, prompt: str, model: str | None = None,
+                   options: dict | None = None, images: list | None = None) -> dict:
+    """Non-streaming image generation used by the plain chat endpoint."""
+    cfg = _settings(db)
+    use_model = (model or cfg["model"]).strip()
+    if not cfg["enabled"]:
+        raise ValueError("Assistant is disabled in settings.")
+    if not use_model:
+        raise ValueError("No Ollama model configured.")
+    payload = _image_request_payload(cfg, use_model, prompt, False, options, images)
+    resp = requests.post(f"{cfg['base_url']}/api/generate", headers=UA,
+                         data=json.dumps(payload), timeout=cfg["timeout"])
+    resp.raise_for_status()
+    data = resp.json() if resp.content else {}
+    if isinstance(data, dict) and data.get("error"):
+        raise RuntimeError(str(data.get("error"))[:400])
+    saved = []
+    for value in _generated_image_values(data):
+        path = save_image(value)
+        if path and path not in saved:
+            saved.append(path)
+    text = str(data.get("response") or "").strip()
+    if not text:
+        text = "Generated image." if saved else "The model did not return an image."
+    return {
+        "ok": True, "model": data.get("model") or use_model, "content": text,
+        "thinking": "", "thinking_present": False, "done": True,
+        "done_reason": data.get("done_reason"), "truncated": False, "note": "",
+        "total_duration": data.get("total_duration"),
+        "eval_count": data.get("eval_count"), "tools": [],
+        "images": saved, "image_urls": [_image_url(p) for p in saved],
+        "created_at": utcnow(),
+    }
 
 
 _LIBRARY_HINTS = re.compile(

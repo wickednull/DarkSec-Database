@@ -3767,6 +3767,12 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
     async def assistant_models(request: Request, fresh: bool = False):
         return await run_in_threadpool(assistant.list_models, db(request), fresh)
 
+    @app.get("/api/assistant/capabilities")
+    async def assistant_capabilities(request: Request, model: str = "", fresh: bool = False):
+        """Model capabilities: completion, vision, tools, thinking, image."""
+        return await run_in_threadpool(assistant.model_capabilities, db(request),
+                                       model or None, fresh)
+
     # Ollama runtime setup (operator-initiated; one job at a time).
     @app.get("/api/assistant/runtime")
     def assistant_runtime():
@@ -3849,11 +3855,19 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             conversation_id = None
         images = payload.get("images") if isinstance(payload.get("images"), list) else []
         image_paths = [p for p in (assistant.save_image(x) for x in images) if p]
+        mode = str(payload.get("mode") or "chat").strip().lower()
+        image_options = payload.get("image_options") if isinstance(payload.get("image_options"), dict) else {}
         # Do not audit full prompt/content by default (may contain sensitive notes).
-        d.audit("ASSISTANT_CHAT", json.dumps({"model": model or d.get_setting("ollama_model", ""), "prompt_chars": len(prompt), "has_context": bool(context), "think": think, "images": len(image_paths)}), request.client.host if request.client else "")
+        d.audit("ASSISTANT_CHAT", json.dumps({"model": model or d.get_setting("ollama_model", ""), "prompt_chars": len(prompt), "has_context": bool(context), "think": think, "images": len(image_paths), "mode": mode}), request.client.host if request.client else "")
         v = vault(request)
+        if mode == "image":
+            caps = await run_in_threadpool(assistant.model_capabilities, d, model)
+            if caps.get("ok") and not caps.get("image"):
+                names = ", ".join(caps.get("capabilities") or []) or "none"
+                raise HTTPException(status_code=400,
+                                    detail=f"Selected model does not advertise image generation (capabilities: {names}).")
         direct = None
-        if assistant.referential_save_intent(prompt):
+        if mode != "image" and assistant.referential_save_intent(prompt):
             save_text = assistant.last_reference_text(history, prompt)
             if save_text:
                 if v.configured() and not v.unlocked():
@@ -3870,7 +3884,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 direct = {"ok": True, "model": "vault", "content": content,
                           "thinking": "", "thinking_present": False, "tools": tools,
                           "created_at": utcnow()}
-        if direct is None and assistant.vault_direct_read_intent(prompt):
+        if mode != "image" and direct is None and assistant.vault_direct_read_intent(prompt):
             if v.configured() and not v.unlocked():
                 raise HTTPException(status_code=403, detail="Vault is locked. Unlock it to read encrypted notes.")
             try:
@@ -3881,7 +3895,11 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                       "thinking": "", "thinking_present": False, "tools": [],
                       "created_at": utcnow()}
         try:
-            result = direct or await run_in_threadpool(assistant.chat, d, prompt, history, context, model, think, image_paths, assistant_tool_executor(d, v, prompt))
+            if mode == "image":
+                result = await run_in_threadpool(assistant.image_generate, d, prompt, model,
+                                                 image_options, image_paths)
+            else:
+                result = direct or await run_in_threadpool(assistant.chat, d, prompt, history, context, model, think, image_paths, assistant_tool_executor(d, v, prompt))
             # Persist to conversation history when requested.
             if conversation_id is not None:
                 try:
@@ -3889,12 +3907,13 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                                         json.dumps(image_paths),
                                         model or d.get_setting("ollama_model", ""))
                     history_add_message(d, v, conversation_id, "assistant",
-                                        result.get("content") or "", "[]",
+                                        result.get("content") or "",
+                                        json.dumps(result.get("images") or []),
                                         result.get("model") or "",
                                         result.get("done_reason") or "")
                 except Exception:
                     pass
-            d.audit("ASSISTANT_OK", json.dumps({"model": result.get("model"), "chars": len(result.get("content") or "")}), request.client.host if request.client else "")
+            d.audit("ASSISTANT_OK", json.dumps({"model": result.get("model"), "chars": len(result.get("content") or ""), "mode": mode}), request.client.host if request.client else "")
             result["image_paths"] = image_paths
             return result
         except ValueError as e:
@@ -3933,30 +3952,49 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             conversation_id = None
         images = payload.get("images") if isinstance(payload.get("images"), list) else []
         image_paths = [p for p in (assistant.save_image(x) for x in images) if p]
+        mode = str(payload.get("mode") or "chat").strip().lower()
+        image_options = payload.get("image_options") if isinstance(payload.get("image_options"), dict) else {}
         use_model = model or d.get_setting("ollama_model", "")
-        d.audit("ASSISTANT_CHAT", json.dumps({"model": use_model, "prompt_chars": len(prompt), "has_context": bool(context), "think": think, "stream": True, "images": len(image_paths)}), request.client.host if request.client else "")
+        if mode == "image":
+            caps = await run_in_threadpool(assistant.model_capabilities, d, model)
+            if caps.get("ok") and not caps.get("image"):
+                names = ", ".join(caps.get("capabilities") or []) or "none"
+                raise HTTPException(status_code=400,
+                                    detail=f"Selected model does not advertise image generation (capabilities: {names}).")
+        d.audit("ASSISTANT_CHAT", json.dumps({"model": use_model, "prompt_chars": len(prompt), "has_context": bool(context), "think": think, "stream": True, "images": len(image_paths), "mode": mode}), request.client.host if request.client else "")
 
         def generate():
             final_content = ""
             final_model = use_model
+            final_images: list[str] = []
             v = vault(request)
             try:
-                save_fast = (vault_save_fast_events(d, v, prompt, history)
-                             if assistant.referential_save_intent(prompt) else None)
-                if save_fast is not None:
-                    iterator = save_fast
-                elif assistant.vault_direct_read_intent(prompt):
-                    iterator = vault_fast_events(d, v, prompt)
+                if mode == "image":
+                    iterator = assistant.image_stream(d, prompt, model, image_options, image_paths)
                 else:
-                    iterator = assistant.chat_stream(d, prompt, history, context, model, think, image_paths,
-                                                     assistant_tool_executor(d, v, prompt),
-                                                     assistant_tool_preflight(d, v))
+                    save_fast = (vault_save_fast_events(d, v, prompt, history)
+                                 if assistant.referential_save_intent(prompt) else None)
+                    if save_fast is not None:
+                        iterator = save_fast
+                    elif assistant.vault_direct_read_intent(prompt):
+                        iterator = vault_fast_events(d, v, prompt)
+                    else:
+                        iterator = assistant.chat_stream(d, prompt, history, context, model, think, image_paths,
+                                                         assistant_tool_executor(d, v, prompt),
+                                                         assistant_tool_preflight(d, v))
                 for chunk in iterator:
+                    if isinstance(chunk, dict) and chunk.get("type") == "image":
+                        path = chunk.get("path")
+                        if path and path not in final_images:
+                            final_images.append(path)
                     yield json.dumps(chunk, ensure_ascii=False, default=str) + "\n"
                     if isinstance(chunk, dict) and chunk.get("type") == "done":
                         final_content = chunk.get("content") or final_content
                         final_model = chunk.get("model") or final_model
-                        try: d.audit("ASSISTANT_OK", json.dumps({"model": final_model, "chars": len(final_content or ""), "stream": True}), request.client.host if request.client else "")
+                        for path in (chunk.get("images") or []):
+                            if path and path not in final_images:
+                                final_images.append(path)
+                        try: d.audit("ASSISTANT_OK", json.dumps({"model": final_model, "chars": len(final_content or ""), "stream": True, "images": len(final_images), "mode": mode}), request.client.host if request.client else "")
                         except Exception: pass
                         if conversation_id is not None:
                             try:
@@ -3964,7 +4002,8 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                                                     json.dumps(image_paths),
                                                     model or d.get_setting("ollama_model", ""))
                                 history_add_message(d, v, conversation_id, "assistant",
-                                                    final_content or "", "[]",
+                                                    final_content or "",
+                                                    json.dumps(final_images),
                                                     final_model or "",
                                                     chunk.get("done_reason") or "")
                             except Exception:
@@ -4096,6 +4135,19 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             raise HTTPException(status_code=403, detail="Forbidden")
         from fastapi.responses import FileResponse
         return FileResponse(path)
+
+    @app.get("/api/assistant/image/{name}/download")
+    def assistant_image_download(name: str):
+        """Explicit download for generated or attached images."""
+        safe = Path(name).name
+        path = config.UPLOAD_DIR / safe
+        require(path.exists() and path.is_file(), "Image not found", 404)
+        try:
+            path.resolve().relative_to(config.UPLOAD_DIR.resolve())
+        except ValueError:
+            raise HTTPException(status_code=403, detail="Forbidden")
+        from fastapi.responses import FileResponse
+        return FileResponse(path, filename=safe, content_disposition_type="attachment")
 
     @app.post("/api/assistant/vault-note")
     def assistant_vault_note(request: Request, payload: dict = Body(...)):

@@ -9,7 +9,7 @@
 
 <img width="1408" height="768" alt="DarkSec NIGHTWATCH" src="https://github.com/user-attachments/assets/f85d3ea1-0a1c-4673-ac2e-d6edaa46189d" />
 
-DarkSec NIGHTWATCH is a survival and intelligence console built for field operations including local LLM assistant. Combining global threat intelligence, navigation, SDR, communications, field medicine, CBRN references, resource management, encrypted storage, and an offline LLM assistant (Ollama model) with searchable knowledge library into one self-hosted platform. Built for preparedness
+DarkSec NIGHTWATCH is a local-only, offline-first field console I wanted to be able to trust when the internet, cloud services, or a clean signal are not part of the plan. It runs a Python FastAPI backend on `127.0.0.1`, serves a bundled single-page interface, and keeps your data and hardware access on your machine.
 
 The document library you already have stays where it is. NIGHTWATCH indexes PDFs and other files in place and stores metadata/extracted text in a local SQLite database — it doesn't rewrite or reorganize your library.
 
@@ -132,12 +132,17 @@ ollama pull llama3.2
 
 **Personalities** — Settings → Assistant includes three editable starting personalities for Delamain (**Field standard**, **Dry wit**, **Mentor**). Pick one to change how it sounds and what it emphasizes. **EDIT** changes the selected personality, **NEW** adds another (up to 12), and **DELETE** removes one (at least one always stays). The selected personality's text is the system prompt sent to the model, and the hard safety/tool limits are present in every starting prompt. If you had a custom system prompt from an older install, it's kept as the first personality during upgrade.
 
+**Capabilities, images and voice** — Delamain asks Ollama what the selected model can do. Vision models accept attached, pasted, dropped or camera images (large photos are downscaled locally first). Models that report the **image** capability get an image-generation mode: prompts go to Ollama's `/api/generate`, a step progress bar is shown, and finished pictures appear inline with **SAVE** (download) and **COPY PATH**. Generated files stay in `fielddata/uploads`; chat history stores only their paths, so the database does not balloon. Image models are CPU/GPU heavy — use the **FAST 512** preset on a Pi or other low-power machine.
+
+Voice runs in the browser: **MIC** uses built-in speech recognition where available, and **READ** / **READ ALOUD** use installed system voices with selectable voice, rate and optional auto-read. No additional model is loaded. Speech-recognition availability and offline behavior depend on the browser — some browsers use an online service — so judge MIC against your OPSEC posture.
+
 Delamain can also take a few local actions when you ask it to: save an entry to the mission log, save an encrypted vault note (vault must be unlocked), and search or OCR the indexed document library. These tools are rate-limited server-side (default 20 log entries/hour and 1000 total; 10 vault notes/hour and 200 total) so a misbehaving model can't fill the disk. You can turn them off entirely in **Settings → Assistant → Allow Delamain to save notes/logs**.
 
 A few latency notes, because they matter on slower hardware:
 
 - The configured model is preloaded when the assistant opens and kept in memory for 30 minutes (`assistant_keep_alive`), so the first message doesn't pay the cold-load cost.
-- **Timeout (sec)** is the per-request Ollama read timeout. The chat view reports a stall only after that many seconds pass with no streamed activity.
+- Model capabilities are probed once per model and cached for 60 seconds; text-only chat does not pay an `/api/show` round-trip on every turn.
+- **Timeout (sec)** is the per-request Ollama read timeout. The chat view reports a stall only after that many seconds pass with no streamed activity. Image generation streams step progress, which resets that watchdog.
 - Tool definitions cost a chunk of prompt tokens on CPU. They're attached only when the message asks for live conditions, a library lookup, or a save action; disable **Load tools only when needed** to always send them.
 - Retrieved library excerpts are injected only for manual/document questions. Keep the system prompt and context-token setting stable during a chat so Ollama can reuse its cached prompt prefix.
 
@@ -348,6 +353,21 @@ I want to be plain about what NIGHTWATCH does and does not protect you from.
 ## Legal and safety
 
 Radio transmission, medical care, water treatment, electrical work, firearms, pyrotechnics, CBRN response, and aviation/navigation all carry legal and physical risk. The calculators are estimates with stated assumptions; verify inputs, units, local law, and current protocols. Don't use this software as the sole source for a life-safety decision.
+
+## Portable USB sticks
+
+`tools/usb/` builds a complete carry kit: the app, document library, operator
+data and relocatable Python runtimes for Windows, Linux (x86_64/ARM64) and
+macOS, plus a bootable Debian kiosk ISO. `make_usb.py` is the bulk factory for
+writing many identical Ventoy sticks, with per-stick IDs and SHA256
+verification. See [tools/usb/README.md](tools/usb/README.md).
+
+```bash
+python3 tools/usb/build_release.py
+python3 tools/usb/gui.py            # graphical flasher
+sudo python3 tools/usb/make_usb.py --list
+sudo python3 tools/usb/make_usb.py --all-removable --yes --force-unmount
+```
 
 ## Development checks
 

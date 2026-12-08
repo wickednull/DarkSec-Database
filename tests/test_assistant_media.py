@@ -1,0 +1,169 @@
+"""Delamain media capabilities: vision detection and image generation."""
+from __future__ import annotations
+
+import base64
+import json
+
+from darksec import assistant
+from darksec.db import Database
+
+# 1x1 transparent PNG.
+PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8"
+    "/x8AAusB9Wl2nK0AAAAASUVORK5CYII="
+)
+
+
+class FakeResponse:
+    def __init__(self, payload=None, lines=None, status_code=200):
+        self._payload = payload or {}
+        self._lines = lines or []
+        self.status_code = status_code
+        self.content = b"x" if payload is not None else b""
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._payload
+
+    def iter_lines(self, decode_unicode=True):
+        for line in self._lines:
+            yield line
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _db(tmp_path):
+    return Database(str(tmp_path / "assistant.db"))
+
+
+def test_model_capabilities_detects_image_and_caches(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    calls = []
+    assistant._CAPS_CACHE.clear()
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs.get("data")))
+        return FakeResponse({"capabilities": ["completion", "vision", "image"],
+                             "details": {"family": "flux"}})
+
+    monkeypatch.setattr(assistant.requests, "post", post)
+    try:
+        out = assistant.model_capabilities(db, "flux2-klein")
+        assert out["ok"] is True
+        assert out["image"] is True and out["vision"] is True
+        assert "image" in out["capabilities"]
+        assert len(calls) == 1
+
+        # The second probe is served from the short-lived cache.
+        out2 = assistant.model_capabilities(db, "flux2-klein")
+        assert out2["image"] is True
+        assert len(calls) == 1
+    finally:
+        assistant._CAPS_CACHE.clear()
+        db.close()
+
+
+def test_image_stream_saves_generated_image(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    monkeypatch.setattr(assistant._config, "UPLOAD_DIR", tmp_path)
+    assistant._CAPS_CACHE.clear()
+
+    def post(url, **kwargs):
+        assert url.endswith("/api/generate")
+        lines = [
+            json.dumps({"model": "flux", "completed": 1, "total": 3, "done": False}),
+            json.dumps({"model": "flux", "image": PNG_B64, "completed": 3, "total": 3,
+                        "done": False}),
+            json.dumps({"model": "flux", "done": True}),
+        ]
+        return FakeResponse(lines=lines)
+
+    monkeypatch.setattr(assistant.requests, "post", post)
+    try:
+        events = list(assistant.image_stream(db, "a lighthouse at dusk", "flux"))
+        kinds = [e.get("type") for e in events]
+        assert "image_progress" in kinds
+        image_event = next(e for e in events if e.get("type") == "image")
+        assert image_event["path"]
+        done = next(e for e in events if e.get("type") == "done")
+        assert done["images"] == [image_event["path"]]
+        assert done["content"] == "Generated image."
+        saved = tmp_path / image_event["path"].split("/")[-1]
+        assert saved.exists() and saved.stat().st_size > 0
+        assert base64.b64decode(PNG_B64) == saved.read_bytes()
+    finally:
+        db.close()
+
+
+def test_image_generate_returns_saved_paths(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    monkeypatch.setattr(assistant._config, "UPLOAD_DIR", tmp_path)
+
+    def post(url, **kwargs):
+        return FakeResponse({"model": "flux", "image": PNG_B64, "done": True})
+
+    monkeypatch.setattr(assistant.requests, "post", post)
+    try:
+        out = assistant.image_generate(db, "a water filter", "flux")
+        assert out["ok"] is True
+        assert out["content"] == "Generated image."
+        assert len(out["images"]) == 1
+        assert out["image_urls"][0].startswith("/api/assistant/image/")
+        assert (tmp_path / out["images"][0].split("/")[-1]).exists()
+    finally:
+        db.close()
+
+
+def test_capabilities_endpoint(client, monkeypatch):
+    monkeypatch.setattr(assistant, "model_capabilities",
+                        lambda db, model=None, fresh=False: {
+                            "ok": True, "model": model or "flux",
+                            "capabilities": ["completion", "image"],
+                            "image": True, "vision": False,
+                        })
+    out = client.get("/api/assistant/capabilities", params={"model": "flux"}).json()
+    assert out["ok"] is True
+    assert out["image"] is True
+
+
+def test_image_stream_route_passes_progress_and_image(client, monkeypatch):
+    monkeypatch.setattr(assistant, "model_capabilities",
+                        lambda db, model=None, fresh=False: {
+                            "ok": True, "model": model or "flux",
+                            "capabilities": ["image"], "image": True,
+                        })
+
+    def fake_stream(db, prompt, model=None, options=None, images=None):
+        yield {"type": "image_progress", "completed": 1, "total": 2, "model": "flux"}
+        yield {"type": "image", "path": "/tmp/assistant_test.png",
+               "url": "/api/assistant/image/assistant_test.png", "model": "flux"}
+        yield {"type": "done", "ok": True, "model": "flux", "content": "Generated image.",
+               "images": ["/tmp/assistant_test.png"], "tools": []}
+
+    monkeypatch.setattr(assistant, "image_stream", fake_stream)
+    r = client.post("/api/assistant/chat/stream",
+                    json={"prompt": "a lighthouse", "model": "flux", "mode": "image"})
+    assert r.status_code == 200
+    events = [json.loads(line) for line in r.text.splitlines() if line.strip()]
+    assert events[0]["type"] == "image_progress"
+    assert events[1]["type"] == "image"
+    assert events[-1]["type"] == "done"
+    assert events[-1]["images"] == ["/tmp/assistant_test.png"]
+
+
+def test_image_mode_rejects_text_only_model(client, monkeypatch):
+    monkeypatch.setattr(assistant, "model_capabilities",
+                        lambda db, model=None, fresh=False: {
+                            "ok": True, "model": model or "llama",
+                            "capabilities": ["completion"], "image": False,
+                        })
+    r = client.post("/api/assistant/chat/stream",
+                    json={"prompt": "a lighthouse", "model": "llama", "mode": "image"})
+    assert r.status_code == 400
+    assert "image" in r.json()["detail"].lower()
