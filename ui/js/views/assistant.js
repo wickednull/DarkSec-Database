@@ -111,7 +111,7 @@ async function speakServer(text, onState = null) {
         text: clean,
         engine: usePiper ? "piper" : "espeak",
         voice,
-        rate: Number(prefGet("darksec.assistant.rate", "1")) || 1,
+        rate: Number(prefGet("darksec.assistant.rate", "0.85")) || 0.85,
       }),
     });
     if (!resp.ok) {
@@ -169,7 +169,7 @@ function speakText(text, onState = null) {
   speechState.active = true;
   speechState.onState = onState;
   const voice = preferredVoice();
-  const rate = Math.max(0.6, Math.min(1.6, Number(prefGet("darksec.assistant.rate", "1")) || 1));
+  const rate = Math.max(0.6, Math.min(1.6, Number(prefGet("darksec.assistant.rate", "0.85")) || 0.85));
   const next = () => {
     if (!speechState.active) return;
     if (speechState.index >= speechState.chunks.length) { stopSpeaking(); return; }
@@ -1021,7 +1021,9 @@ export async function render(root) {
   const piperReady = !!piperInfo.ready;
   ttsRuntime.piperAvailable = piperReady;
   ttsRuntime.piperVoices = piperVoices;
-  let enginePref = prefGet("darksec.assistant.ttsEngine", "auto");
+  const serverEngine = String(store.settings?.assistant_tts_engine || "auto");
+  let enginePref = prefGet("darksec.assistant.ttsEngine", serverEngine);
+  if (!["auto", "browser", "piper", "system"].includes(enginePref)) enginePref = "auto";
   if (enginePref === "piper" && !piperReady) enginePref = "auto";
   const engineSel = select([
     { value: "auto", label: "Auto (browser, else Piper/espeak)" },
@@ -1029,13 +1031,14 @@ export async function render(root) {
     ...(piperReady ? [{ value: "piper", label: "Piper neural (local)" }] : []),
     { value: "system", label: "espeak-ng (system)" },
   ], enginePref);
-  const preferredPiper = piperVoices.find(v => v.id === "en_US-lessac-medium")?.id
+  const serverPiper = String(store.settings?.assistant_piper_voice || "");
+  const preferredPiper = piperVoices.find(v => v.id === serverPiper)?.id
+    || piperVoices.find(v => v.id === "en_US-danny-low")?.id
+    || piperVoices.find(v => v.id === "en_US-joe-medium")?.id
+    || piperVoices.find(v => v.id === "en_US-lessac-medium")?.id
     || piperVoices[0]?.id || "";
   let piperVoicePref = prefGet("darksec.assistant.piperVoice", preferredPiper);
-  if (!piperVoices.some(v => v.id === piperVoicePref)) {
-    piperVoicePref = preferredPiper;
-    prefSet("darksec.assistant.piperVoice", piperVoicePref);
-  }
+  if (!piperVoices.some(v => v.id === piperVoicePref)) piperVoicePref = preferredPiper;
   const piperVoiceSel = select(
     piperVoices.length
       ? piperVoices.map(v => ({ value: v.id, label: v.name || v.id }))
@@ -1043,40 +1046,30 @@ export async function render(root) {
     piperVoicePref
   );
   piperVoiceSel.disabled = !piperReady;
+  const serverSysVoice = String(store.settings?.assistant_sys_voice || "en");
+  let sysVoicePref = prefGet("darksec.assistant.sysVoice", serverSysVoice);
+  if (sysVoicePref !== "en" && !ttsVoices.some(v => v.id === sysVoicePref)) sysVoicePref = "en";
   const sysVoiceSel = select([
     { value: "en", label: "English (en)" },
     ...ttsVoices.filter(v => v.id !== "en").map(v => ({ value: v.id, label: `${v.name || v.id} (${v.id})` })),
-  ], prefGet("darksec.assistant.sysVoice", "en"));
-  let variantPref = prefGet("darksec.assistant.sysVariant", "");
+  ], sysVoicePref);
+  const serverVariant = String(store.settings?.assistant_sys_variant || "");
+  let variantPref = prefGet("darksec.assistant.sysVariant", serverVariant);
   if (variantPref && !ttsVariants.some(v => v.id === variantPref)) {
     // Older builds stored display names (female3/demonic). They are invalid
-    // espeak identifiers; fall back to Default rather than silently doing so.
-    variantPref = "";
-    prefSet("darksec.assistant.sysVariant", "");
+    // espeak identifiers; prefer the saved server value, else Default.
+    variantPref = ttsVariants.some(v => v.id === serverVariant) ? serverVariant : "";
   }
   const sysVariantSel = select([
     { value: "", label: "Default" },
     ...ttsVariants.map(v => ({ value: v.id, label: v.name || v.id })),
   ], variantPref);
-  function forceEngine(value) {
-    engineSel.value = value;
-    prefSet("darksec.assistant.ttsEngine", value);
-  }
-  engineSel.addEventListener("change", () => prefSet("darksec.assistant.ttsEngine", engineSel.value || "auto"));
-  piperVoiceSel.addEventListener("change", () => {
-    prefSet("darksec.assistant.piperVoice", piperVoiceSel.value || "");
-    if (piperReady) forceEngine("piper");
-  });
-  // Selecting an espeak voice/style means the operator wants to hear it, so
-  // switch away from Auto/Piper instead of silently ignoring the change.
-  sysVoiceSel.addEventListener("change", () => {
-    prefSet("darksec.assistant.sysVoice", sysVoiceSel.value || "en");
-    forceEngine("system");
-  });
-  sysVariantSel.addEventListener("change", () => {
-    prefSet("darksec.assistant.sysVariant", sysVariantSel.value || "");
-    forceEngine("system");
-  });
+  // Mirror the resolved defaults so speakServer (and the next boot) use the
+  // same values even before the operator changes anything.
+  prefSet("darksec.assistant.ttsEngine", engineSel.value);
+  prefSet("darksec.assistant.piperVoice", piperVoicePref);
+  prefSet("darksec.assistant.sysVoice", sysVoicePref);
+  prefSet("darksec.assistant.sysVariant", variantPref);
   const ttsNote = piperReady
     ? h("div", { class: "tiny muted", text: `Piper neural TTS ready: ${piperVoices.length} voice(s). ${ttsStatus?.engine || "espeak"} remains as fallback.` })
     : ttsStatus?.available
@@ -1084,12 +1077,66 @@ export async function render(root) {
       : h("div", { class: "tiny amber", text: ttsStatus?.error || "No local speech engine. Install espeak-ng or Piper for speech when the browser has no voices." });
 
   const voiceSel = select([{ value: "", label: "Loading browser voices…" }], prefGet("darksec.assistant.voice", ""));
+  const serverRate = Number(store.settings?.assistant_speech_rate);
+  const rateDefault = Number.isFinite(serverRate) ? String(serverRate) : "0.85";
   const rateSel = select([
-    { value: "0.85", label: "Slower (0.85×)" },
+    { value: "0.75", label: "Very slow (0.75×)" },
+    { value: "0.85", label: "Slow — default (0.85×)" },
     { value: "1", label: "Normal (1×)" },
     { value: "1.15", label: "Faster (1.15×)" },
     { value: "1.3", label: "Fast (1.3×)" },
-  ], prefGet("darksec.assistant.rate", "1"));
+  ], prefGet("darksec.assistant.rate", rateDefault));
+  if (![...rateSel.options].some(o => o.value === rateSel.value)) {
+    rateSel.value = "0.85";
+  }
+  prefSet("darksec.assistant.rate", rateSel.value);
+
+  function voicePatch() {
+    return {
+      assistant_tts_engine: engineSel.value || "auto",
+      assistant_piper_voice: piperVoiceSel.value || "",
+      assistant_speech_rate: Number(rateSel.value) || 0.85,
+      assistant_sys_voice: sysVoiceSel.value || "en",
+      assistant_sys_variant: sysVariantSel.value || "",
+    };
+  }
+  async function persistVoice(showToast = false) {
+    prefSet("darksec.assistant.ttsEngine", engineSel.value || "auto");
+    prefSet("darksec.assistant.piperVoice", piperVoiceSel.value || "");
+    prefSet("darksec.assistant.rate", rateSel.value || "0.85");
+    prefSet("darksec.assistant.sysVoice", sysVoiceSel.value || "en");
+    prefSet("darksec.assistant.sysVariant", sysVariantSel.value || "");
+    try {
+      await store.saveSettings(voicePatch());
+      if (showToast) toast("Voice settings saved for next start", "ok");
+    } catch (err) {
+      if (showToast) toast(err.message || "Could not save voice settings", "error");
+      else console.warn("voice settings save failed", err);
+    }
+  }
+  function forceEngine(value) {
+    engineSel.value = value;
+    prefSet("darksec.assistant.ttsEngine", value);
+  }
+  engineSel.addEventListener("change", () => persistVoice());
+  piperVoiceSel.addEventListener("change", () => {
+    prefSet("darksec.assistant.piperVoice", piperVoiceSel.value || "");
+    if (piperReady) forceEngine("piper");
+    persistVoice();
+  });
+  // Selecting an espeak voice/style means the operator wants to hear it, so
+  // switch away from Auto/Piper instead of silently ignoring the change.
+  sysVoiceSel.addEventListener("change", () => {
+    prefSet("darksec.assistant.sysVoice", sysVoiceSel.value || "en");
+    forceEngine("system");
+    persistVoice();
+  });
+  sysVariantSel.addEventListener("change", () => {
+    prefSet("darksec.assistant.sysVariant", sysVariantSel.value || "");
+    forceEngine("system");
+    persistVoice();
+  });
+  rateSel.addEventListener("change", () => persistVoice());
   function fillVoiceSelect() {
     const current = prefGet("darksec.assistant.voice", "");
     voiceSel.replaceChildren(h("option", { value: "", text: "System default" }));
@@ -1099,7 +1146,6 @@ export async function render(root) {
     voiceSel.value = current;
   }
   voiceSel.addEventListener("change", () => prefSet("darksec.assistant.voice", voiceSel.value || ""));
-  rateSel.addEventListener("change", () => prefSet("darksec.assistant.rate", rateSel.value || "1"));
   let voicesChangedBound = false;
   function bindVoicesChanged() {
     if (voicesChangedBound || !window.speechSynthesis) return;
@@ -1119,8 +1165,10 @@ export async function render(root) {
       field("SPEECH RATE", rateSel),
       ttsNote,
       h("div", { class: "row wrap gap-6" },
+        btn("SAVE VOICE", { size: "sm", tone: "primary", icon: "save", onClick: () => persistVoice(true) }),
         btn("TEST VOICE", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => speakAnyText("NightWatch voice check. Delamain is ready.") }),
         btn("STOP", { size: "sm", tone: "ghost", icon: "volume-x", onClick: stopSpeaking })),
+      h("div", { class: "tiny muted", text: "Voice choices save automatically to this browser and the app settings, and reload on the next start." }),
       h("div", { class: "tiny muted", text: "MIC uses browser speech recognition where available; its offline behavior depends on the browser, so judge it against your OPSEC posture." }))
   }));
   side.appendChild(panel({ title: "Connection", icon: "info", cls: "assistant-side-panel", body: statusBox }));

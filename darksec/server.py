@@ -3780,20 +3780,38 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         return assistant.tts_status()
 
     @app.post("/api/assistant/tts")
-    def assistant_tts(payload: dict = Body(...)):
+    def assistant_tts(request: Request, payload: dict = Body(...)):
+        d = db(request)
         text = str(payload.get("text") or "").strip()
         if not text:
             raise HTTPException(status_code=400, detail="text is required")
+        engine = str(payload.get("engine") or
+                     d.get_setting("assistant_tts_engine", "auto")).strip().lower()
+        voice = payload.get("voice")
+        if not voice:
+            if engine in ("system", "espeak"):
+                voice = str(d.get_setting("assistant_sys_voice", "en") or "en")
+                variant = str(d.get_setting("assistant_sys_variant", "") or "")
+                if variant:
+                    voice = f"{voice}+{variant}"
+            else:
+                voice = str(d.get_setting("assistant_piper_voice", "") or "")
+        rate = payload.get("rate")
+        if rate is None:
+            try:
+                rate = float(d.get_setting("assistant_speech_rate", 0.85))
+            except (TypeError, ValueError):
+                rate = 0.85
         try:
-            audio, mime, engine = assistant.tts_synthesize(
-                text, payload.get("voice"), payload.get("rate"),
-                payload.get("engine"))
+            audio, mime, engine_out = assistant.tts_synthesize(
+                text, voice, rate, engine)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except RuntimeError as exc:
             raise HTTPException(status_code=503, detail=str(exc))
         return Response(content=audio, media_type=mime,
-                        headers={"Cache-Control": "no-store", "X-TTS-Engine": engine})
+                        headers={"Cache-Control": "no-store",
+                                 "X-TTS-Engine": engine_out})
 
     # Ollama runtime setup (operator-initiated; one job at a time).
     @app.get("/api/assistant/runtime")
@@ -4326,7 +4344,8 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                    "adsb_port": (1, 65535), "adsb_gain": (0, 62), "adsb_device": (0, 8),
                    "position_accuracy_m": (0, 100000),
                    "position_mode": (0, 3), "font_scale": (0.8, 1.5),
-                   "critical_radius_km": (100, 10000), "lan_port": (1, 65535)}
+                   "critical_radius_km": (100, 10000), "lan_port": (1, 65535),
+                   "assistant_speech_rate": (0.6, 1.6)}
         for key, value in payload.items():
             if key in numeric:
                 if key == "position_accuracy_m" and value is None:
@@ -4350,7 +4369,9 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                        "grid_format", "accent", "tile_source", "mbtiles_path", "map_cache_path", "dem_mbtiles_path",
                        "sdr_backend", "sdr_rtl_tcp_host", "sdr_server_bind", "sdr_direct_sampling", "adsb_host",
                        "dem_encoding", "epoch", "position_source", "position_updated_at", "position_fix_at",
-                       "ollama_base_url", "ollama_model", "assistant_keep_alive"):
+                       "ollama_base_url", "ollama_model", "assistant_keep_alive",
+                       "assistant_tts_engine", "assistant_piper_voice",
+                       "assistant_sys_voice", "assistant_sys_variant"):
                 value = str(value)[:500]
             if key == "tile_source" and value not in tilecache.TILE_SOURCES:
                 # Legacy installs stored "local" (never a real provider). The
@@ -4380,6 +4401,19 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 except Exception:
                     raise HTTPException(status_code=400, detail="assistant_temperature must be a number")
                 value = max(0.0, min(2.0, fv))
+            if key == "assistant_tts_engine":
+                value = str(value or "auto").strip().lower()
+                if value not in ("auto", "browser", "piper", "system", "espeak"):
+                    raise HTTPException(status_code=400,
+                                        detail="assistant_tts_engine must be auto, browser, piper or system")
+                if value == "espeak":
+                    value = "system"
+            if key == "assistant_piper_voice":
+                value = re.sub(r"[^A-Za-z0-9_.+-]", "", str(value or "").strip())[:120]
+            if key == "assistant_sys_voice":
+                value = re.sub(r"[^A-Za-z0-9_+-]", "", str(value or "").strip())[:40] or "en"
+            if key == "assistant_sys_variant":
+                value = re.sub(r"[^A-Za-z0-9_+-]", "", str(value or "").strip())[:40]
             if key == "ollama_base_url" and value:
                 v = str(value).strip()
                 if not v.startswith(("http://", "https://")):

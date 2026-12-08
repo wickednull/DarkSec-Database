@@ -401,7 +401,11 @@ def _piper_voice_for(voice: str | None, voices: list[dict]) -> dict | None:
         for item in voices:
             if item["id"] == wanted or item["id"].lower() == wanted.lower():
                 return item
-    preferred = next((v for v in voices if v["id"] == "en_US-lessac-medium"), None)
+    preferred = next((v for v in voices if v["id"] == "en_US-danny-low"), None)
+    if preferred is None:
+        preferred = next((v for v in voices if v["id"] == "en_US-joe-medium"), None)
+    if preferred is None:
+        preferred = next((v for v in voices if v["id"] == "en_US-lessac-medium"), None)
     english = [v for v in voices if str(v["language"]).lower().startswith("en")]
     return preferred or (english or voices or [None])[0]
 
@@ -410,9 +414,9 @@ def _piper_synthesize(text: str, record: dict, rate: float | None,
                       command: list[str]) -> tuple[bytes, str, str]:
     model = Path(record["path"])
     try:
-        speed = float(rate if rate is not None else 1.0)
+        speed = float(rate if rate is not None else 0.85)
     except (TypeError, ValueError):
-        speed = 1.0
+        speed = 0.85
     length_scale = 1.0 / max(0.5, min(2.0, speed))
     tmp = tempfile.NamedTemporaryFile(prefix="nightwatch-tts-", suffix=".wav",
                                       delete=False)
@@ -580,9 +584,9 @@ def tts_synthesize(text: str, voice: str | None = None, rate: float | None = Non
                            "espeak-ng (Linux/Pi: sudo apt install espeak-ng).")
     safe_voice = re.sub(r"[^A-Za-z0-9_+.-]", "", voice_text or "en")[:32] or "en"
     try:
-        speed = int(max(80, min(320, 175 * float(rate if rate is not None else 1.0))))
+        speed = int(max(80, min(320, 175 * float(rate if rate is not None else 0.85))))
     except (TypeError, ValueError):
-        speed = 175
+        speed = int(175 * 0.85)
     proc = subprocess.run(
         [engine_path, "-v", safe_voice, "-s", str(speed), "-p", "50", "--stdout", clean],
         capture_output=True, timeout=_TTS_TIMEOUT,

@@ -229,13 +229,13 @@ def test_tts_synthesize_uses_piper(tmp_path, monkeypatch):
     assert argv[argv.index("--length_scale") + 1] == "1.000"
 
 
-def test_piper_default_prefers_lessac_and_lists_male_voices():
+def test_piper_default_is_danny_and_lists_male_voices():
     voices = [
         {"id": "en_US-danny-low", "name": "Danny (en_US, low)", "language": "en_US"},
         {"id": "en_US-joe-medium", "name": "Joe (en_US, medium)", "language": "en_US"},
         {"id": "en_US-lessac-medium", "name": "Lessac (en_US, medium)", "language": "en_US"},
     ]
-    assert assistant._piper_voice_for(None, voices)["id"] == "en_US-lessac-medium"
+    assert assistant._piper_voice_for(None, voices)["id"] == "en_US-danny-low"
     assert assistant._piper_voice_for("en_US-joe-medium", voices)["id"] == "en_US-joe-medium"
     assert assistant._piper_voice_for("en_US-danny-low", voices)["id"] == "en_US-danny-low"
 
@@ -289,6 +289,31 @@ def test_tts_routes_serve_local_audio(client, monkeypatch):
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("audio/wav")
     assert r.content.startswith(b"RIFF")
+
+
+def test_tts_voice_settings_round_trip_and_validation(client):
+    keys = ("assistant_tts_engine", "assistant_piper_voice", "assistant_speech_rate",
+            "assistant_sys_voice", "assistant_sys_variant")
+    original = client.get("/api/settings").json()
+    try:
+        patch = {
+            "assistant_tts_engine": "piper",
+            "assistant_piper_voice": "en_US-joe-medium",
+            "assistant_speech_rate": 0.9,
+            "assistant_sys_voice": "en-us",
+            "assistant_sys_variant": "Demonic",
+        }
+        assert client.put("/api/settings", json=patch).status_code == 200
+        got = client.get("/api/settings").json()
+        for key, value in patch.items():
+            assert got[key] == value
+
+        bad_engine = client.put("/api/settings", json={"assistant_tts_engine": "nope"})
+        assert bad_engine.status_code == 400
+        bad_rate = client.put("/api/settings", json={"assistant_speech_rate": 9})
+        assert bad_rate.status_code == 400
+    finally:
+        client.put("/api/settings", json={key: original[key] for key in keys if key in original})
 
 
 def test_tts_route_reports_missing_engine(client, monkeypatch):
