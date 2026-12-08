@@ -221,7 +221,7 @@ export async function render(root, params = {}) {
     stats.appendChild(stat("CONFLICT EVENTS", String(conflictLive.length + conflictVerified.length).padStart(3, "0"), `${conflictVerified.length} verified · ${conflictLive.length} live media`));
     stats.appendChild(stat("CYBER HEADLINES", String((feedById.thehackernews?.items || []).length).padStart(3, "0"), "The Hacker News cached"));
     stats.appendChild(stat("WORLD EVENTS", String(events.length).padStart(3, "0"), "geocoded cached events"));
-    stats.appendChild(stat("AIRCRAFT", String(aircraft.length).padStart(3, "0"), "OpenSky public positions"));
+    stats.appendChild(stat("AIRCRAFT", String(aircraft.length).padStart(3, "0"), "OpenSky + local ADS-B"));
     stats.appendChild(stat("SATELLITES", String(satellites.length).padStart(3, "0"), "over observer (SGP4)"));
     if (neoSummary) stats.appendChild(stat("NEO OBJECTS", String(neoSummary.total || 0), `${neoSummary.hazardous || 0} hazardous`, neoSummary.threat_level === "HIGH" || neoSummary.threat_level === "CRITICAL" ? "acc" : ""));
     host.appendChild(stats);
@@ -645,12 +645,12 @@ export async function render(root, params = {}) {
   }
 
   async function renderSensors(host) {
-    host.appendChild(sectionTitle("Air, Space & Environment", "Public aircraft positions, satellite passes, and air quality"));
+    host.appendChild(sectionTitle("Air, Space & Environment", "Public and local aircraft positions, satellite passes, and air quality"));
     const grid = h("div", { class: "panel-grid grid-2 mt-10" });
     host.appendChild(grid);
 
     grid.appendChild(panel({
-      title: "Live Aircraft (OpenSky public)",
+      title: "Aircraft (OpenSky + local ADS-B)",
       sub: `${aircraft.length} cached position(s)`,
       icon: "satellite",
       body: buildAircraft(aircraft),
@@ -767,14 +767,14 @@ export async function render(root, params = {}) {
   function buildAircraft(items) {
     const wrap = h("div", { class: "col" });
     if (!items.length) {
-      wrap.appendChild(emptyState("No aircraft positions cached", "Refresh while online to pull public OpenSky positions.", "satellite"));
+      wrap.appendChild(emptyState("No aircraft positions cached", "Start the ADS-B receiver or refresh while online to pull public OpenSky positions.", "satellite"));
       return wrap;
     }
     const list = h("div", { class: "list" });
     for (const a of items.slice(0, 12)) {
       const main = h("div", { class: "li-main" });
       main.appendChild(h("div", { class: "li-title", text: a.callsign || a.title || "?" }));
-      main.appendChild(h("div", { class: "li-sub", text: `ALT ${U.altM(a.alt_m)} · SPD ${U.speedKmh(a.speed_kmh)} · HDG ${a.heading_deg != null ? Math.round(a.heading_deg) + "\u00b0" : "—"}` }));
+      main.appendChild(h("div", { class: "li-sub", text: `ALT ${U.altM(a.alt_m)} · SPD ${U.speedKmh(a.speed_kmh)} · HDG ${a.heading_deg != null ? Math.round(a.heading_deg) + "\u00b0" : "—"}${a.source ? ` · ${a.source}` : ""}` }));
       const row = h("div", { class: "list-item" });
       row.appendChild(main);
       list.appendChild(row);

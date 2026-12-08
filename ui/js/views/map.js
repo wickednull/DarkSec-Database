@@ -1089,7 +1089,7 @@ export async function render(root, params = {}) {
           || (visible.intelSats && intelSats.length)) draw();
     }, 1000);
     if (!liveEnabled) return;
-    movingPollTimer = setInterval(refreshMoving, 20_000);
+    movingPollTimer = setInterval(refreshMoving, 5_000);
     liveTimer = setInterval(async () => {
       if (document.hidden) return;
       if (store.settings?.opsec_mode) return;
@@ -2076,7 +2076,9 @@ export async function render(root, params = {}) {
     const parsed = Date.parse(item.time || "");
     const base = Number.isFinite(parsed) ? parsed : movingFetchedAt;
     const age = Math.max(0, (Date.now() - base) / 1000);
-    const maxAge = kind === "sat" ? 300 : 900;
+    // Keep dead reckoning through the 15-minute OpenSky refresh gap; local
+    // ADS-B snapshots are stamped seconds old, so they animate continuously.
+    const maxAge = kind === "sat" ? 300 : 1800;
     if (age > maxAge) return item;
     const moved = moveLatLon(Number(item.lat), Number(item.lon), heading,
       speed * age / 3600);
@@ -2092,7 +2094,9 @@ export async function render(root, params = {}) {
   }
 
   async function refreshMoving() {
-    if (document.hidden || store.settings?.opsec_mode || store.state.online === false) return;
+    // The moving endpoint is local: local ADS-B aircraft must keep updating
+    // even when the app is offline.
+    if (document.hidden || store.settings?.opsec_mode) return;
     try {
       const moving = await api.get("/api/map/moving");
       if (!moving) return;

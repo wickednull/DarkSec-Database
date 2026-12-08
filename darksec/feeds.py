@@ -487,6 +487,7 @@ def _parse_opensky(payload: dict) -> list[dict]:
         track_deg = st[10] if isinstance(st[10], (int, float)) else None
         items.append({
             "title": callsign or country or "AIRCRAFT",
+            "hex": str(st[0] or "").strip().upper() or None,
             "time": datetime.fromtimestamp(int(st[3] or 0), tz=timezone.utc).isoformat() if st[3] else utcnow(),
             "lat": lat, "lon": lon, "alt_m": alt,
             "speed_kmh": float(speed_ms) * 3.6 if speed_ms is not None else None,

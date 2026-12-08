@@ -323,6 +323,7 @@ def live_aircraft(db: Database, limit: int = 400) -> list[dict]:
                 continue
             out.append({
                 "id": f"{f.get('id')}:{it.get('title')}",
+                "hex": str(it.get("hex") or "").strip().upper() or None,
                 "callsign": str(it.get("title") or "AIRCRAFT"),
                 "lat": float(it["lat"]), "lon": float(it["lon"]), "alt_m": it.get("alt_m") or it.get("alt_km"),
                 "speed_kmh": it.get("speed_kmh"), "heading_deg": it.get("heading_deg"),

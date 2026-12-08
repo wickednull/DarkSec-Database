@@ -986,7 +986,9 @@ export async function render(root, params = {}) {
     const parsed = Date.parse(item.time || "");
     const base = Number.isFinite(parsed) ? parsed : movingFetchedAt;
     const age = Math.max(0, (Date.now() - base) / 1000);
-    const maxAge = kind === "sat" ? 300 : 900;
+    // Keep dead reckoning through the 15-minute OpenSky refresh gap; local
+    // ADS-B snapshots are stamped seconds old, so they animate continuously.
+    const maxAge = kind === "sat" ? 300 : 1800;
     if (age > maxAge) return item;
     const d = speed * age / 3600;
     const br = heading * Math.PI / 180, ang = d / 6371;
@@ -1002,14 +1004,21 @@ export async function render(root, params = {}) {
   function currentSatellites(){ return (intel?.satellites || []).map(s => animatedTarget(s, "sat")); }
 
   async function refreshMoving(){
-    if (!map || document.hidden || store.settings?.opsec_mode || store.state.online === false) return;
+    // The moving endpoint is local: local ADS-B aircraft must keep updating
+    // even when the app is offline.
+    if (!map || document.hidden || store.settings?.opsec_mode) return;
     try {
       const moving = await api.get('/api/map/moving');
       if (!moving) return;
       if (Array.isArray(moving.aircraft)) intel = { ...(intel || {}), aircraft: moving.aircraft };
       if (Array.isArray(moving.satellites)) intel = { ...(intel || {}), satellites: moving.satellites };
       movingFetchedAt = Date.now();
-      refreshIntelSources();
+      // Only touch the moving sources here; a full intel refresh every few
+      // seconds would re-send every hazard/camera feature to MapLibre.
+      const put = (id, data) => { try { map.getSource(id)?.setData(data); } catch {} };
+      if (state.show.aircraft) { put('aircraft', aircraftGeo()); put('aircraft-hdg', aircraftHeadingGeo()); }
+      if (state.show.sats) put('sats', satsGeo());
+      updateStats();
     } catch { /* keep dead-reckoning the last snapshot */ }
   }
 
@@ -1662,7 +1671,7 @@ export async function render(root, params = {}) {
       if (state.show.sats) put('sats', satsGeo());
     };
     movingTimer = setInterval(animateMoving, 1000);
-    movingPollTimer = setInterval(refreshMoving, 20000);
+    movingPollTimer = setInterval(refreshMoving, 5000);
     scheduleLive();
     refreshAlpr(true);
   });

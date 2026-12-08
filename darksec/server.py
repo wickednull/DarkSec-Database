@@ -57,6 +57,42 @@ try:
 except Exception:
     _charset_from_bytes = None
 
+
+def _nmcli(args: list[str], timeout: int = 20) -> tuple[str | None, str]:
+    """Run nmcli for the local network wizard. Returns (stdout, error)."""
+    exe = shutil.which("nmcli")
+    if not exe:
+        return None, "NetworkManager (nmcli) is not installed on this system."
+    cmd = [exe, *args]
+    if shutil.which("sudo"):
+        try:
+            if subprocess.run(["sudo", "-n", "true"], capture_output=True,
+                              timeout=2).returncode == 0:
+                cmd = ["sudo", "-n", *cmd]
+        except Exception:
+            pass
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    env["LANG"] = "C"
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                              env=env)
+    except subprocess.TimeoutExpired:
+        return None, "NetworkManager did not respond in time."
+    except Exception as exc:
+        return None, str(exc)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        return None, detail[:400] or f"nmcli exited with {proc.returncode}"
+    return proc.stdout, ""
+
+
+def _nmcli_fields(line: str) -> list[str]:
+    """Split nmcli terse output, honouring escaped colons in SSIDs."""
+    return [part.replace("\\:", ":").replace("\\\\", "\\")
+            for part in re.split(r"(?<!\\):", line)]
+
+
 APP_CODENAME = "NIGHTWATCH"
 COOKIE = "darksec_session"
 CSRF_COOKIE = "darksec_csrf"
@@ -2788,12 +2824,83 @@ def _store_phone_fix(d: Database, fix: dict) -> bool:
             autosync.engine.position_changed()
     except (TypeError, ValueError):
         pass
+    # Throttle the audit trail: fixes can arrive once a second.
     now = time.monotonic()
     moved = abs(lat - _phone_fix_audit["lat"]) + abs(lon - _phone_fix_audit["lon"])
     if now - _phone_fix_audit["at"] > 60 or moved > 0.001:
         _phone_fix_audit.update({"at": now, "lat": lat, "lon": lon})
         d.audit("PHONE_GPS_AUTO", f"fix accepted; estimated accuracy={accuracy:.1f}m")
     return True
+
+
+def _adsb_map_aircraft(limit: int = 200) -> list[dict]:
+    """Local ADS-B receiver positions in the shape the map expects.
+
+    dump1090/readsb report altitude in feet, ground speed in knots and track in
+    degrees; the map layer wants metres, km/h and a heading. The receiver's
+    last-seen age is folded into the timestamp so dead reckoning stays accurate
+    between map polls.
+    """
+    try:
+        snap = sdr.adsb_snapshot()
+    except Exception:
+        return []
+    live = bool(snap.get("live"))
+    now = datetime.now(timezone.utc)
+    out = []
+    for a in (snap.get("aircraft") or [])[:limit]:
+        try:
+            lat = float(a.get("lat")); lon = float(a.get("lon"))
+        except (TypeError, ValueError):
+            continue
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            continue
+        hexid = str(a.get("hex") or "").strip().upper()
+        alt = a.get("alt_baro")
+        alt_m = float(alt) * 0.3048 if isinstance(alt, (int, float)) else None
+        gs = a.get("gs")
+        speed_kmh = float(gs) * 1.852 if isinstance(gs, (int, float)) else None
+        track = a.get("track")
+        heading = float(track) if isinstance(track, (int, float)) else None
+        if live:
+            seen = a.get("seen_pos")
+            when = (now - timedelta(seconds=max(0.0, float(seen)))
+                    if isinstance(seen, (int, float)) else now)
+            source = "ADS-B live"
+        else:
+            when = (feeds.parse_time(a.get("last_seen"))
+                    or feeds.parse_time(snap.get("spotted_at")) or now)
+            source = "ADS-B spotted"
+        out.append({
+            "id": f"adsb:{hexid or f'{lat:.4f},{lon:.4f}'}",
+            "hex": hexid or None,
+            "callsign": str(a.get("flight") or "").strip() or hexid or "AIRCRAFT",
+            "lat": lat, "lon": lon,
+            "alt_m": alt_m,
+            "speed_kmh": speed_kmh,
+            "heading_deg": heading,
+            "source": source,
+            "severity": "INFO",
+            "time": when.astimezone(timezone.utc).isoformat(),
+            "live": live,
+            "ground": alt == "ground",
+        })
+    return out
+
+
+def _live_aircraft_merged(db: Database, limit: int = 400) -> list[dict]:
+    """OpenSky positions plus the local ADS-B receiver.
+
+    The local receiver is more precise, so it wins when the same ICAO hex is
+    present in both sources; otherwise OpenSky aircraft are kept after it.
+    """
+    base = intel.live_aircraft(db, limit=limit)
+    local = _adsb_map_aircraft(limit=limit)
+    if not local:
+        return base
+    local_hex = {a["hex"] for a in local if a.get("hex")}
+    base = [a for a in base if not (a.get("hex") and a["hex"] in local_hex)]
+    return (local + base)[:limit]
 
 
 def create_app(port: int = 0, token: str | None = None, open_browser: bool = False,
@@ -3140,6 +3247,104 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             "feeds": {"critical_count": feeds.summary(d)["critical_count"]},
             "tx_enabled": bool(s.get("sdr_tx_enabled") and s.get("sdr_tx_attested")),
         }
+
+    @app.get("/api/network/status")
+    def network_status():
+        out, err = _nmcli(
+            ["-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"],
+            timeout=10,
+        )
+        if out is None:
+            return {"available": False, "connected": False, "devices": [],
+                    "wifi_enabled": False, "error": err}
+        devices = []
+        connected = False
+        active = ""
+        for line in out.splitlines():
+            parts = _nmcli_fields(line)
+            if len(parts) < 4:
+                continue
+            dev, typ, state, conn = parts[:4]
+            item = {"device": dev, "type": typ, "state": state,
+                    "connection": conn}
+            devices.append(item)
+            if state == "connected":
+                connected = True
+                active = conn if conn and conn != "--" else typ
+        radio, _ = _nmcli(["radio", "wifi"], timeout=5)
+        return {
+            "available": True,
+            "connected": connected,
+            "active": active,
+            "wifi_enabled": (radio or "").strip() == "enabled",
+            "devices": devices,
+            "error": "",
+        }
+
+    @app.get("/api/network/wifi")
+    def network_wifi():
+        available = bool(shutil.which("nmcli"))
+        out, err = _nmcli(
+            ["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi",
+             "list", "--rescan", "yes"],
+            timeout=25,
+        )
+        if out is None:
+            out, err = _nmcli(
+                ["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi",
+                 "list"],
+                timeout=15,
+            )
+        if out is None:
+            return {"available": available, "networks": [], "error": err}
+        best: dict[str, dict] = {}
+        for line in out.splitlines():
+            parts = _nmcli_fields(line)
+            if len(parts) == 3:
+                in_use, ssid, signal, security = "", parts[0], parts[1], parts[2]
+            elif len(parts) >= 4:
+                in_use, ssid, signal, security = parts[:4]
+            else:
+                continue
+            if not ssid:
+                continue
+            try:
+                strength = int(signal)
+            except (TypeError, ValueError):
+                strength = 0
+            item = {
+                "ssid": ssid,
+                "signal": strength,
+                "security": "" if security in ("", "--") else security,
+                "in_use": in_use.strip() == "*",
+                "open": security in ("", "--"),
+            }
+            if ssid not in best or strength > best[ssid]["signal"]:
+                best[ssid] = item
+        networks = sorted(best.values(), key=lambda n: (not n["in_use"], -n["signal"]))
+        return {"available": available, "networks": networks,
+                "error": err if not networks else ""}
+
+    @app.post("/api/network/connect")
+    def network_connect(payload: dict = Body(...)):
+        ssid = str(payload.get("ssid") or "").strip()
+        password = str(payload.get("password") or "")
+        hidden = bool(payload.get("hidden"))
+        if not ssid:
+            raise HTTPException(400, "Wi-Fi network name is required")
+        if len(ssid) > 128:
+            raise HTTPException(400, "Wi-Fi network name is too long")
+        if len(password) > 256:
+            raise HTTPException(400, "Wi-Fi password is too long")
+        args = ["device", "wifi", "connect", ssid]
+        if password:
+            args += ["password", password]
+        if hidden:
+            args += ["hidden", "yes"]
+        out, err = _nmcli(args, timeout=60)
+        if out is None:
+            return JSONResponse({"ok": False, "error": err}, status_code=502)
+        return {"ok": True, "message": out.strip()[-400:]}
 
     @app.get("/api/dashboard")
     def dashboard(request: Request):
@@ -5071,7 +5276,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
 
     @app.get("/api/intel/aircraft")
     def intel_aircraft(request: Request):
-        return {"items": intel.live_aircraft(db(request))}
+        return {"items": _live_aircraft_merged(db(request))}
 
     @app.get("/api/intel/satellites")
     def intel_satellites(request: Request):
@@ -5180,7 +5385,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             lat = lon = 0.0
         return {
             "generated_at": utcnow(),
-            "aircraft": intel.live_aircraft(d, limit=120),
+            "aircraft": _live_aircraft_merged(d, limit=120),
             "satellites": intel.live_satellites(d, lat, lon, limit=200, visible_only=False),
         }
 
@@ -5252,7 +5457,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             "generated_at": utcnow(),
             "summary": {**intel.map_summary(events), "maritime": len(maritime), "cables": len(cables), "cctv": len(cctv)},
             "features": features,
-            "aircraft": intel.live_aircraft(d, limit=60),
+            "aircraft": _live_aircraft_merged(d, limit=200),
             "satellites": intel.live_satellites(d, lat, lon, limit=200, visible_only=False),
             "maritime": maritime,
             "cables": cables,

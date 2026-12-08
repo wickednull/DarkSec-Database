@@ -1884,7 +1884,8 @@ def adsb_snapshot() -> dict:
         for a in data.get("aircraft", [])[:200]:
             aircraft.append({"hex": a.get("hex"), "flight": (a.get("flight") or "").strip(),
                              "alt_baro": a.get("alt_baro"), "gs": a.get("gs"),
-                             "track": a.get("track"), "lat": a.get("lat"), "lon": a.get("lon")})
+                             "track": a.get("track"), "lat": a.get("lat"), "lon": a.get("lon"),
+                             "seen_pos": a.get("seen_pos"), "seen": a.get("seen")})
         return {"available": True, "live": True, "aircraft": aircraft,
                 "source": "dump1090", "status": status}
     spotted = spotted_aircraft()

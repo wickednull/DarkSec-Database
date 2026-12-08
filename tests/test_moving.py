@@ -32,3 +32,56 @@ def test_moving_endpoint_shape(client):
     assert "generated_at" in out
     assert isinstance(out["aircraft"], list)
     assert isinstance(out["satellites"], list)
+
+
+def test_map_endpoints_include_adsb_spotted_aircraft(client, monkeypatch):
+    """Aircraft seen by the local receiver must surface on the map.
+
+    dump1090 reports feet, knots and a track; the map layer needs metres,
+    km/h and a heading. The receiver is forced idle so the saved spot table is
+    the source, mirroring a stopped receiver.
+    """
+    from darksec import sdr
+    from darksec.db import Database, utcnow
+
+    monkeypatch.setattr(sdr, "_adsb_feed", lambda port=None: None)
+    stamp = utcnow()
+    hexid = "A0C0DE"
+
+    def insert():
+        db = Database()
+        try:
+            db.execute("DELETE FROM adsb_spotted WHERE hex=?", (hexid,))
+            db.execute(
+                "INSERT INTO adsb_spotted(hex,flight,first_seen,last_seen,alt_baro,"
+                "gs,track,lat,lon,messages) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (hexid, "TEST123", stamp, stamp, 35000, 450, 90, 39.5, -98.2, 5),
+            )
+        finally:
+            db.close()
+
+    def clear():
+        db = Database()
+        try:
+            db.execute("DELETE FROM adsb_spotted WHERE hex=?", (hexid,))
+        finally:
+            db.close()
+
+    insert()
+    try:
+        out = client.get("/api/map/moving").json()
+        ac = next(a for a in out["aircraft"] if a.get("hex") == hexid)
+        assert ac["callsign"] == "TEST123"
+        assert ac["source"].startswith("ADS-B")
+        assert ac["lat"] == 39.5 and ac["lon"] == -98.2
+        assert abs(ac["alt_m"] - 35000 * 0.3048) < 0.5
+        assert abs(ac["speed_kmh"] - 450 * 1.852) < 0.5
+        assert ac["heading_deg"] == 90.0
+
+        listing = client.get("/api/intel/aircraft").json()
+        assert any(a.get("hex") == hexid for a in listing["items"])
+
+        intel = client.get("/api/map/intel").json()
+        assert any(a.get("hex") == hexid for a in intel["aircraft"])
+    finally:
+        clear()
