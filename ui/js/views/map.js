@@ -22,6 +22,13 @@ const TYPE_COLOR = {
 
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 function wrapLon(lon) { return ((lon + 180) % 360 + 360) % 360 - 180; }
+/* Longitudes from screen projection are unwrapped (can exceed ±180). Keep a
+   date-line crossing as lonMin > lonMax, and a >360° span as the whole world;
+   blindly wrapping both ends collapses a world view to a single column. */
+function lonBounds(west, east) {
+  if (east - west >= 360) return { lonMin: -180, lonMax: 180 };
+  return { lonMin: wrapLon(west), lonMax: wrapLon(east) };
+}
 function project(lat, lon) {
   const phi = clamp(Number(lat) || 0, -85.05112878, 85.05112878) * Math.PI / 180;
   return { x: (lon + 180) / 360, y: (1 - Math.log(Math.tan(phi) + 1 / Math.cos(phi)) / Math.PI) / 2 };
@@ -598,10 +605,13 @@ export async function render(root, params = {}) {
     const scale = TILE * (2 ** view.zoom);
     return { x: p.x * scale, y: p.y * scale, scale };
   }
-  function screenToLatLon(px, py) {
+  function screenToLatLonRaw(px, py) {
     const c = centerWorld();
-    const ll = unproject((c.x + px - canvas.clientWidth / 2) / c.scale,
+    return unproject((c.x + px - canvas.clientWidth / 2) / c.scale,
       (c.y + py - canvas.clientHeight / 2) / c.scale);
+  }
+  function screenToLatLon(px, py) {
+    const ll = screenToLatLonRaw(px, py);
     return { lat: ll.lat, lon: wrapLon(ll.lon) };
   }
   function latLonToScreen(lat, lon) {
@@ -958,11 +968,11 @@ export async function render(root, params = {}) {
   function viewportBounds() {
     const w = canvas.clientWidth || 900;
     const hh = canvas.clientHeight || 560;
-    const tl = screenToLatLon(0, 0);
-    const br = screenToLatLon(w, hh);
+    const tl = screenToLatLonRaw(0, 0);
+    const br = screenToLatLonRaw(w, hh);
     return {
       latMin: Math.min(tl.lat, br.lat), latMax: Math.max(tl.lat, br.lat),
-      lonMin: Math.min(tl.lon, br.lon), lonMax: Math.max(tl.lon, br.lon),
+      ...lonBounds(tl.lon, br.lon),
     };
   }
 
@@ -972,7 +982,7 @@ export async function render(root, params = {}) {
     const dLon = km / (111.320 * cos);
     return {
       latMin: clamp(lat - dLat, -85, 85), latMax: clamp(lat + dLat, -85, 85),
-      lonMin: wrapLon(lon - dLon), lonMax: wrapLon(lon + dLon),
+      ...lonBounds(lon - dLon, lon + dLon),
     };
   }
 

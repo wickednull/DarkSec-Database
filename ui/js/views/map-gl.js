@@ -3,7 +3,7 @@
    Raster style (no external glyphs/sprites). True DEM terrain requires raster-dem tiles. */
 import { api, download } from "../api.js";
 import { store } from "../store.js";
-import { h, pageHead, btn, alertStrip, loading, fmt, toast, panel, checkbox, select, field, badge, iconBtn, icon } from "../components.js";
+import { h, pageHead, btn, alertStrip, loading, fmt, toast, panel, checkbox, select, field, badge, iconBtn, icon, modal } from "../components.js";
 import { positionConfidence, opsecActive, readTextFile, fullscreenToggle } from "./shared.js?v=opsec-2";
 import * as U from "../units.js";
 
@@ -469,8 +469,11 @@ export async function render(root, params = {}) {
     h("div", { class: "tiny muted", text: "No downloads yet." }));
   side.appendChild(panel({
     title: "Downloads", icon: "download", body: glDownloads,
-    tools: [btn("MANAGE", { size: "sm", tone: "ghost",
-      onClick: () => { location.hash = "#/map"; } })],
+    tools: [
+      btn("DOWNLOAD", { size: "sm", tone: "primary", onClick: () => openGlDownload() }),
+      btn("MANAGE", { size: "sm", tone: "ghost",
+        onClick: () => { location.hash = "#/map"; } }),
+    ],
   }));
 
   let glJobsTimer = null;
@@ -525,6 +528,102 @@ export async function render(root, params = {}) {
       await api.post(`/api/map/cache/job/${encodeURIComponent(job.id)}/${action}`);
       await loadGlJobs();
     } catch (err) { toast(err.message || `Could not ${action} download`, "error"); }
+  }
+
+  function openGlDownload() {
+    if (!map) { toast("The 3D map is still loading", "warn"); return; }
+    const b = map.getBounds();
+    const wrap = (lon) => ((Number(lon) + 180) % 360 + 360) % 360 - 180;
+    const south = Math.min(b.getSouth(), b.getNorth());
+    const north = Math.max(b.getSouth(), b.getNorth());
+    const west = Number(b.getWest());
+    const east = Number(b.getEast());
+    // A world view spans 360° and must stay -180..180; a date-line view is a
+    // wrap (lonMin > lonMax). Wrapping both ends blindly would break both.
+    const lons = east - west >= 360
+      ? { lonMin: -180, lonMax: 180 }
+      : { lonMin: wrap(west), lonMax: wrap(east) };
+    const bbox = {
+      latMin: Math.max(-85, Math.min(85, south)),
+      latMax: Math.max(-85, Math.min(85, north)),
+      ...lons,
+    };
+    const source = mapLayers?.activeSource || "esri_imagery";
+    const zNow = Math.round(map.getZoom() || 12);
+    const zoomSel = select([
+      { value: "8", label: "Max zoom 8 (world / regional)" },
+      { value: "9", label: "Max zoom 9" },
+      { value: "10", label: "Max zoom 10" },
+      { value: "11", label: "Max zoom 11" },
+      { value: "12", label: "Max zoom 12 (regional detail)" },
+      { value: "13", label: "Max zoom 13" },
+      { value: "14", label: "Max zoom 14" },
+      { value: "15", label: "Max zoom 15 (street detail)" },
+      { value: "16", label: "Max zoom 16 (building detail)" },
+    ], String(Math.max(8, Math.min(16, zNow + 1))));
+    const labels = checkbox("Also download place & road labels (2 transparent layers)", labelsOverlay);
+    const estEl = h("div", { class: "callout", text: "Calculating…" });
+    let estimate = null;
+    let m = null;
+    const dlBtn = btn("DOWNLOAD", { tone: "primary", disabled: true });
+    const current = () => ({
+      lat_min: bbox.latMin, lat_max: bbox.latMax,
+      lon_min: bbox.lonMin, lon_max: bbox.lonMax,
+      zoom_min: 0, zoom_max: Number(zoomSel.value) || 15,
+      source, include_labels: labels.querySelector("input").checked,
+    });
+    async function updateEstimate() {
+      try {
+        estimate = await api.post("/api/map/cache/estimate", current());
+        const over = estimate.over_limit === true;
+        const est = Number(estimate.est_mb) || 0;
+        const size = est >= 1 ? `${est.toFixed(1)} MB` : `${Math.round(est * 1024)} KB`;
+        estEl.textContent = `${estimate.total.toLocaleString()} tiles · ` +
+          `${estimate.missing.toLocaleString()} to fetch · ≈${size}` +
+          (over ? ` · OVER THE ${Number(estimate.limit).toLocaleString()} TILE LIMIT — lower the max zoom` : "");
+        estEl.className = over ? "callout danger" : "callout";
+        dlBtn.disabled = over;
+      } catch (err) {
+        estimate = null;
+        estEl.textContent = `Estimate unavailable: ${err.message}`;
+        estEl.className = "callout danger";
+        dlBtn.disabled = true;
+      }
+    }
+    dlBtn.addEventListener("click", async () => {
+      dlBtn.disabled = true;
+      try {
+        await api.post("/api/map/cache/download", { ...current(), label: "manual" });
+        m?.close();
+        toast("Download started — progress is in the Downloads panel", "warn", 6000);
+        await loadGlJobs();
+      } catch (err) {
+        toast(err.message || "Could not start the download", "error");
+        dlBtn.disabled = false;
+      }
+    });
+    m = modal({
+      title: "Download this view",
+      sub: "3D map · offline pack",
+      narrow: true,
+      body: h("div", { class: "col gap-10" },
+        h("div", { class: "tiny muted wrap-any", text:
+          `${source} · ${bbox.latMin.toFixed(3)}…${bbox.latMax.toFixed(3)}, ` +
+          `${bbox.lonMin.toFixed(3)}…${bbox.lonMax.toFixed(3)}` }),
+        field("Max zoom", zoomSel),
+        labels,
+        h("div", { class: "tiny muted", text: "Downloads the full zoom stack (z0 → max) for the visible area." }),
+        estEl,
+        h("div", { class: "row gap-6 mt-6" },
+          btn("2D OPTIONS (RADIUS)", { size: "sm", tone: "ghost", onClick: () => {
+            m?.close();
+            location.hash = "#/map?download=1";
+          } }))),
+      actions: [btn("CANCEL", { tone: "ghost", onClick: () => m?.close() }), dlBtn],
+    });
+    updateEstimate();
+    zoomSel.addEventListener("change", updateEstimate);
+    labels.querySelector("input").addEventListener("change", updateEstimate);
   }
   loadGlJobs();
   glJobsTimer = setInterval(loadGlJobs, 2500);
