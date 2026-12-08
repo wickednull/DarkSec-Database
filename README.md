@@ -136,7 +136,22 @@ ollama pull llama3.2
 
 Voice has two paths. **MIC** uses browser speech recognition where available. **READ** / **READ ALOUD** prefer an installed browser voice, then fall back to a local system voice via **espeak-ng/espeak** (`install.sh` installs espeak-ng where the package manager has it). The Voice panel lets you choose Auto / Browser / System, pick the system voice, set speech rate and optional auto-read. No additional model is loaded. Speech-recognition availability and offline behavior depend on the browser — some browsers use an online service — so judge MIC against your OPSEC posture; system TTS stays on the device.
 
-espeak-ng is formant synthesis, so it will always sound synthetic. Its **SYSTEM STYLE** list exposes the less-flat variants (`Adam`, `Alex`, `f3`, `m3`, `Demonic`, `whisper`, …); pick a base language first, then a style. English voices are listed first. If you want genuinely natural speech, **Piper** is the usual upgrade: small offline ONNX voices that run comfortably on a Pi 4/CM4. NightWatch does not bundle Piper yet; it can be wired in as an optional engine if you want to use it.
+espeak-ng is formant synthesis, so it will always sound synthetic. Its **SYSTEM STYLE** list exposes the less-flat variants (`Adam`, `Alex`, `f3`, `m3`, `Demonic`, `whisper`, …); pick a base language first, then a style. English voices are listed first.
+
+**Piper (natural neural voices)** — NightWatch detects Piper automatically. **Auto** uses a browser voice when one is installed, otherwise Piper, then espeak-ng; choose **Piper neural** to force Piper even when the browser has voices.
+
+```bash
+# Recommended on a Pi: the prebuilt piper binary (OHF-Voice/piper1-gpl releases)
+# or, where wheels are available:
+pip install piper-tts
+
+# Put a voice pair here:
+mkdir -p ~/.local/share/piper/voices
+# download en_US-lessac-medium.onnx and en_US-lessac-medium.onnx.json from
+# huggingface.co/rhasspy/piper-voices into that folder
+```
+
+Other locations: `fielddata/piper`, `fielddata/tts/piper`, `/usr/share/piper/voices`, or any directory in `PIPER_VOICES`; `PIPER_MODEL` can point directly at a single `.onnx`. Choose **PIPER VOICE** in the Voice panel, or set **SPEECH ENGINE** to *Piper neural*. Low/medium quality models are the best fit for a CM4; high models are slower. Voice models have their own licenses — check before redistribution. Nothing is sent off-device.
 
 Delamain can also take a few local actions when you ask it to: save an entry to the mission log, save an encrypted vault note (vault must be unlocked), and search or OCR the indexed document library. These tools are rate-limited server-side (default 20 log entries/hour and 1000 total; 10 vault notes/hour and 200 total) so a misbehaving model can't fill the disk. You can turn them off entirely in **Settings → Assistant → Allow Delamain to save notes/logs**.
 

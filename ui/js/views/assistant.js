@@ -21,6 +21,7 @@ function prefSet(key, value) {
 // Browser-native speech: no server work, no model, no network. Long replies are
 // split into sentence-sized utterances because Chromium can drop very long ones.
 const speechState = { chunks: [], index: 0, active: false, onState: null, audio: null, audioUrl: null };
+const ttsRuntime = { piperAvailable: false, piperVoices: [] };
 function speechVoices() {
   try { return window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : []; } catch { return []; }
 }
@@ -97,12 +98,19 @@ async function speakServer(text, onState = null) {
     const headers = { "Content-Type": "application/json", "Accept": "audio/wav" };
     const token = csrfToken();
     if (token) headers["X-DarkSec-CSRF"] = token;
+    const engineChoice = prefGet("darksec.assistant.ttsEngine", "auto");
+    const usePiper = ttsRuntime.piperAvailable
+      && (engineChoice === "piper" || engineChoice === "auto");
+    const voice = usePiper
+      ? prefGet("darksec.assistant.piperVoice", ttsRuntime.piperVoices[0]?.id || "")
+      : [prefGet("darksec.assistant.sysVoice", "en"),
+         prefGet("darksec.assistant.sysVariant", "")].filter(Boolean).join("+");
     const resp = await fetch("/api/assistant/tts", {
       method: "POST", credentials: "same-origin", headers,
       body: JSON.stringify({
         text: clean,
-        voice: [prefGet("darksec.assistant.sysVoice", "en"),
-                prefGet("darksec.assistant.sysVariant", "")].filter(Boolean).join("+"),
+        engine: usePiper ? "piper" : "espeak",
+        voice,
         rate: Number(prefGet("darksec.assistant.rate", "1")) || 1,
       }),
     });
@@ -146,9 +154,9 @@ function waitForVoices(ms = 500) {
 async function speakAnyText(text, onState = null) {
   const choice = ttsChoice();
   if (choice === "browser") return speakText(text, onState);
-  if (choice === "system") return speakServer(text, onState);
+  if (choice === "system" || choice === "piper") return speakServer(text, onState);
   // Chrome can populate voices asynchronously; give it a moment before
-  // falling back so Windows/macOS do not get routed to espeak needlessly.
+  // falling back so Windows/macOS do not get routed to a local engine needlessly.
   return (await waitForVoices()) ? speakText(text, onState) : speakServer(text, onState);
 }
 function speakText(text, onState = null) {
@@ -1008,11 +1016,26 @@ export async function render(root) {
   const ttsStatus = await api.get("/api/assistant/tts/status").catch(() => null);
   const ttsVoices = Array.isArray(ttsStatus?.voices) ? ttsStatus.voices : [];
   const ttsVariants = Array.isArray(ttsStatus?.variants) ? ttsStatus.variants : [];
+  const piperInfo = ttsStatus?.piper || {};
+  const piperVoices = Array.isArray(piperInfo.voices) ? piperInfo.voices : [];
+  const piperReady = !!piperInfo.ready;
+  ttsRuntime.piperAvailable = piperReady;
+  ttsRuntime.piperVoices = piperVoices;
+  let enginePref = prefGet("darksec.assistant.ttsEngine", "auto");
+  if (enginePref === "piper" && !piperReady) enginePref = "auto";
   const engineSel = select([
-    { value: "auto", label: "Auto (browser, else system)" },
+    { value: "auto", label: "Auto (browser, else Piper/espeak)" },
     { value: "browser", label: "Browser voices" },
-    { value: "system", label: "System TTS (espeak-ng)" },
-  ], prefGet("darksec.assistant.ttsEngine", "auto"));
+    ...(piperReady ? [{ value: "piper", label: "Piper neural (local)" }] : []),
+    { value: "system", label: "espeak-ng (system)" },
+  ], enginePref);
+  const piperVoiceSel = select(
+    piperVoices.length
+      ? piperVoices.map(v => ({ value: v.id, label: v.name || v.id }))
+      : [{ value: "", label: "No Piper voices found" }],
+    prefGet("darksec.assistant.piperVoice", piperVoices[0]?.id || "")
+  );
+  piperVoiceSel.disabled = !piperReady;
   const sysVoiceSel = select([
     { value: "en", label: "English (en)" },
     ...ttsVoices.filter(v => v.id !== "en").map(v => ({ value: v.id, label: `${v.name || v.id} (${v.id})` })),
@@ -1022,11 +1045,14 @@ export async function render(root) {
     ...ttsVariants.map(v => ({ value: v.id, label: v.name || v.id })),
   ], prefGet("darksec.assistant.sysVariant", ""));
   engineSel.addEventListener("change", () => prefSet("darksec.assistant.ttsEngine", engineSel.value || "auto"));
+  piperVoiceSel.addEventListener("change", () => prefSet("darksec.assistant.piperVoice", piperVoiceSel.value || ""));
   sysVoiceSel.addEventListener("change", () => prefSet("darksec.assistant.sysVoice", sysVoiceSel.value || "en"));
   sysVariantSel.addEventListener("change", () => prefSet("darksec.assistant.sysVariant", sysVariantSel.value || ""));
-  const ttsNote = ttsStatus?.available
-    ? h("div", { class: "tiny muted", text: `Local system TTS ready via ${ttsStatus.engine}; ${ttsVoices.length} voice(s), ${ttsVariants.length} style(s).` })
-    : h("div", { class: "tiny amber", text: ttsStatus?.error || "System TTS unavailable. Install espeak-ng for speech when the browser has no voices." });
+  const ttsNote = piperReady
+    ? h("div", { class: "tiny muted", text: `Piper neural TTS ready: ${piperVoices.length} voice(s). ${ttsStatus?.engine || "espeak"} remains as fallback.` })
+    : ttsStatus?.available
+      ? h("div", { class: "tiny muted", text: `System TTS via ${ttsStatus.engine}; ${ttsVoices.length} voice(s), ${ttsVariants.length} style(s). ${piperInfo.error || "Install Piper for natural voices."}` })
+      : h("div", { class: "tiny amber", text: ttsStatus?.error || "No local speech engine. Install espeak-ng or Piper for speech when the browser has no voices." });
 
   const voiceSel = select([{ value: "", label: "Loading browser voices…" }], prefGet("darksec.assistant.voice", ""));
   const rateSel = select([
@@ -1056,7 +1082,8 @@ export async function render(root) {
   side.appendChild(panel({
     title: "Voice", icon: "volume-2", cls: "assistant-side-panel",
     body: h("div", { class: "col gap-8" },
-      field("SPEECH ENGINE", engineSel, "Auto uses a browser voice when one is installed, otherwise the local system voice."),
+      field("SPEECH ENGINE", engineSel, "Auto uses a browser voice when one is installed, otherwise Piper when ready, then espeak-ng."),
+      field("PIPER VOICE", piperVoiceSel, "Neural offline voice. Place .onnx + .onnx.json in fielddata/piper, ~/.local/share/piper/voices, or PIPER_VOICES."),
       field("OUTPUT VOICE", voiceSel, "Browser voice. This list can be empty on minimal Chromium builds."),
       field("SYSTEM VOICE", sysVoiceSel, "Used by espeak-ng/espeak; stays on this device."),
       field("SYSTEM STYLE", sysVariantSel, "espeak-ng styles such as Adam, Alex or f3 sound less flat than Default. Piper voices are more natural still."),
@@ -1077,7 +1104,7 @@ export async function render(root) {
     body: h("div", { class: "col gap-6 small" },
       h("div", { class: "muted", text: "1. Install/start Ollama locally." }),
       h("div", { class: "muted", text: "2. Pull a model (example: `ollama pull llama3.2` or another model you trust)." }),
-      h("div", { class: "muted", text: "3. Vision models read attached images. Models reporting an image capability get a GENERATE mode and save their pictures locally. MIC uses browser recognition; READ uses a browser voice or local espeak-ng." }),
+      h("div", { class: "muted", text: "3. Vision models read attached images. Models reporting an image capability get a GENERATE mode and save their pictures locally. MIC uses browser recognition; READ uses a browser voice, Piper, or local espeak-ng." }),
       h("div", { class: "callout amber tiny", text: "Safety: AI guidance can be wrong. Verify critical medical, navigation, legal, and hazard decisions against training, authoritative references, and real conditions." }),
     )
   }));

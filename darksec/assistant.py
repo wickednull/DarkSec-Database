@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -244,6 +247,10 @@ def list_models(db: Database, fresh: bool = False) -> dict:
 
 _TTS_MAX_CHARS = 4000
 _TTS_TIMEOUT = 30
+_PIPER_TIMEOUT = 120
+_PIPER_TTL = 15.0
+_PIPER_LOCK = threading.Lock()
+_PIPER_CACHE: dict[str, Any] = {"at": 0.0, "command": None, "voices": []}
 
 
 def _tts_engine() -> tuple[str | None, str | None]:
@@ -255,6 +262,161 @@ def _tts_engine() -> tuple[str | None, str | None]:
     return None, None
 
 
+def _piper_voice_dirs() -> list[Path]:
+    """Directories scanned for Piper .onnx voices."""
+    dirs = [Path(p).expanduser() for p in
+            os.environ.get("PIPER_VOICES", "").split(os.pathsep) if p.strip()]
+    dirs += [
+        _config.DATA_DIR / "piper",
+        _config.DATA_DIR / "tts" / "piper",
+        Path.home() / ".local/share/piper/voices",
+        Path.home() / ".local/share/piper",
+        Path("/usr/local/share/piper/voices"),
+        Path("/usr/share/piper/voices"),
+    ]
+    seen: set[str] = set()
+    out: list[Path] = []
+    for directory in dirs:
+        try:
+            key = str(directory.resolve())
+            if key in seen or not directory.is_dir():
+                continue
+        except OSError:
+            continue
+        seen.add(key)
+        out.append(directory)
+    return out
+
+
+def _piper_command() -> list[str] | None:
+    """Return the command prefix for Piper (native binary, then pip module)."""
+    configured = os.environ.get("PIPER_BIN", "").strip()
+    if configured:
+        path = shutil.which(configured) or (configured if Path(configured).is_file() else "")
+        if path:
+            return [path]
+    path = shutil.which("piper")
+    if path:
+        return [path]
+    try:
+        import importlib.util
+        if importlib.util.find_spec("piper") is not None:
+            return [sys.executable, "-m", "piper"]
+    except Exception:
+        pass
+    return None
+
+
+def _piper_label(model: Path) -> tuple[str, str, str]:
+    """Split en_US-lessac-medium.onnx into language, name and quality."""
+    stem = model.stem
+    lang = ""
+    rest = stem
+    match = re.match(r"^([a-z]{2,3}(?:_[A-Za-z]{2,4})?)[-_](.+)$", stem)
+    if match:
+        lang, rest = match.group(1), match.group(2)
+    bits = [b for b in re.split(r"[-_]", rest) if b]
+    quality = ""
+    if bits and bits[-1].lower() in ("low", "medium", "high", "x_low", "x-low"):
+        quality = bits.pop()
+    name = " ".join(bits).title() or stem
+    label = f"{name} ({lang}{', ' + quality if quality else ''})"
+    return lang, name, label
+
+
+def _piper_voices(force: bool = False) -> list[dict]:
+    """Discover local .onnx/.onnx.json voice pairs. Cached briefly."""
+    now = time.monotonic()
+    if not force:
+        with _PIPER_LOCK:
+            if now - _PIPER_CACHE["at"] < _PIPER_TTL:
+                return list(_PIPER_CACHE["voices"])
+    models: list[Path] = []
+    for directory in _piper_voice_dirs():
+        try:
+            models.extend(sorted(directory.glob("*.onnx")))
+        except OSError:
+            continue
+    env_model = os.environ.get("PIPER_MODEL", "").strip()
+    if env_model:
+        models.append(Path(env_model).expanduser())
+    voices: list[dict] = []
+    seen: set[str] = set()
+    for model in models:
+        if not model.is_file():
+            continue
+        cfg = Path(str(model) + ".json")
+        if not cfg.exists():
+            cfg = model.with_suffix(".json")
+        if not cfg.exists():
+            continue
+        stem = model.stem
+        vid = stem
+        suffix = 2
+        while vid in seen:
+            vid = f"{stem}-{suffix}"
+            suffix += 1
+        seen.add(vid)
+        lang, name, label = _piper_label(model)
+        voices.append({"id": vid, "name": label or name or stem,
+                       "language": lang, "quality": "",
+                       "path": str(model)})
+        if len(voices) >= 120:
+            break
+    voices.sort(key=lambda v: (
+        0 if str(v["language"]).lower().startswith("en") else 1,
+        str(v["name"]).lower(),
+    ))
+    with _PIPER_LOCK:
+        _PIPER_CACHE.update(at=now, command=_piper_command(), voices=voices)
+    return voices
+
+
+def _piper_voice_for(voice: str | None, voices: list[dict]) -> dict | None:
+    if voice:
+        wanted = voice.strip()
+        if wanted.lower().startswith("piper:"):
+            wanted = wanted.split(":", 1)[1]
+        for item in voices:
+            if item["id"] == wanted or item["id"].lower() == wanted.lower():
+                return item
+    english = [v for v in voices if str(v["language"]).lower().startswith("en")]
+    return (english or voices or [None])[0]
+
+
+def _piper_synthesize(text: str, record: dict, rate: float | None,
+                      command: list[str]) -> tuple[bytes, str, str]:
+    model = Path(record["path"])
+    try:
+        speed = float(rate if rate is not None else 1.0)
+    except (TypeError, ValueError):
+        speed = 1.0
+    length_scale = 1.0 / max(0.5, min(2.0, speed))
+    tmp = tempfile.NamedTemporaryFile(prefix="nightwatch-tts-", suffix=".wav",
+                                      delete=False)
+    out_path = Path(tmp.name)
+    tmp.close()
+    try:
+        proc = subprocess.run(
+            [*command, "-m", str(model), "-f", str(out_path),
+             "--length_scale", f"{length_scale:.3f}"],
+            input=text.encode("utf-8"), capture_output=True,
+            timeout=_PIPER_TIMEOUT,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or b"").decode("utf-8", "ignore").strip()[:300]
+            raise RuntimeError(detail or f"Piper exited {proc.returncode}")
+        data = out_path.read_bytes()
+        if not data:
+            raise RuntimeError("Piper produced no audio")
+        return data, "audio/wav", "piper"
+    finally:
+        try:
+            out_path.unlink()
+        except OSError:
+            pass
+
+
 def tts_status() -> dict:
     """Report whether local system speech is available and list its voices.
 
@@ -263,6 +425,9 @@ def tts_status() -> dict:
     returned separately so the UI can combine them with any language.
     """
     engine, name = _tts_engine()
+    piper_cmd = _piper_command()
+    piper_voices = _piper_voices()
+    piper_ready = bool(piper_cmd and piper_voices)
     voices: list[dict] = []
     variants: list[dict] = []
     error = None
@@ -308,40 +473,90 @@ def tts_status() -> dict:
         except Exception:
             variants = []
     else:
-        error = ("No local speech engine found. Install espeak-ng "
-                 "(Linux/Pi: sudo apt install espeak-ng).")
+        error = ("No espeak-ng engine found. Install it with "
+                 "sudo apt install espeak-ng.")
+    if piper_cmd and not piper_voices:
+        piper_error = ("Piper is installed but no voices were found. Put "
+                       ".onnx and .onnx.json files in fielddata/piper, "
+                       "~/.local/share/piper/voices, or set PIPER_VOICES.")
+    elif not piper_cmd:
+        piper_error = ("Piper not found. Install the piper binary or "
+                       "pip install piper-tts, then add a voice.")
+    else:
+        piper_error = None
+    available = bool(engine) or piper_ready
     return {
-        "available": bool(engine),
+        "available": available,
         "engine": name or "",
         "voices": voices,
         "variants": variants,
-        "error": None if engine else error,
-        "install_hint": "" if engine else "sudo apt install espeak-ng",
+        "piper": {
+            "available": bool(piper_cmd),
+            "ready": piper_ready,
+            "voices": [{"id": v["id"], "name": v["name"],
+                        "language": v["language"]} for v in piper_voices],
+            "error": piper_error,
+        },
+        "preferred": "piper" if piper_ready else ("espeak" if engine else ""),
+        "error": None if available else (piper_error or error),
+        "install_hint": "" if piper_ready else (piper_error or error or ""),
         "local_only": True,
     }
 
 
-def tts_synthesize(text: str, voice: str | None = None, rate: float | None = None) -> tuple[bytes, str, str]:
-    """Render text to WAV with the local system voice.
+def tts_synthesize(text: str, voice: str | None = None, rate: float | None = None,
+                   engine: str | None = None) -> tuple[bytes, str, str]:
+    """Render text to WAV with a local engine.
 
-    espeak is tiny and CPU-friendly, which matters on a Pi. No cloud service,
-    no model download, and no disk cache (the text may be sensitive).
+    Piper neural voices are preferred when installed; espeak-ng is the tiny
+    fallback. No cloud service, no network, and no disk cache (the text may be
+    sensitive). Piper models are resolved only from the discovered list, never
+    from a caller-supplied path.
     """
-    engine, name = _tts_engine()
-    if not engine:
-        raise RuntimeError("No local speech engine. Install espeak-ng "
-                           "(Linux/Pi: sudo apt install espeak-ng).")
     clean = re.sub(r"\s+", " ", str(text or "")).strip()
     if not clean:
         raise ValueError("text is required")
     clean = clean[:_TTS_MAX_CHARS]
-    safe_voice = re.sub(r"[^A-Za-z0-9_+.-]", "", str(voice or "en"))[:32] or "en"
+    requested = (engine or "").strip().lower()
+    piper_cmd = _piper_command()
+    piper_voices = _piper_voices()
+    voice_text = str(voice or "").strip()
+    piper_exact = any(v["id"].lower() == voice_text.lower().removeprefix("piper:")
+                      for v in piper_voices) if voice_text else False
+    use_piper = requested == "piper" or (
+        requested in ("", "auto") and (not voice_text or piper_exact)
+    )
+    if use_piper:
+        record = _piper_voice_for(voice_text or None, piper_voices)
+        if not piper_cmd:
+            if requested == "piper":
+                raise RuntimeError(
+                    "Piper is not installed. Install the piper binary or "
+                    "pip install piper-tts, then add an .onnx voice.")
+        elif not record:
+            if requested == "piper":
+                raise RuntimeError(
+                    "No Piper voices found. Put .onnx and .onnx.json files in "
+                    "fielddata/piper, ~/.local/share/piper/voices, or PIPER_VOICES.")
+        else:
+            try:
+                return _piper_synthesize(clean, record, rate, piper_cmd)
+            except Exception as exc:
+                if requested == "piper":
+                    raise RuntimeError(f"Piper failed: {str(exc)[:400]}") from exc
+                # Auto mode: keep speech working with espeak if Piper breaks.
+
+    engine_path, name = _tts_engine()
+    if not engine_path:
+        raise RuntimeError("No local speech engine. Install Piper or "
+                           "espeak-ng (Linux/Pi: sudo apt install espeak-ng).")
+    safe_voice = re.sub(r"[^A-Za-z0-9_+.-]", "", voice_text or "en")[:32] or "en"
     try:
         speed = int(max(80, min(320, 175 * float(rate if rate is not None else 1.0))))
     except (TypeError, ValueError):
         speed = 175
     proc = subprocess.run(
-        [engine, "-v", safe_voice, "-s", str(speed), "-p", "50", "--stdout", clean],
+        [engine_path, "-v", safe_voice, "-s", str(speed), "-p", "50", "--stdout", clean],
         capture_output=True, timeout=_TTS_TIMEOUT,
     )
     if proc.returncode != 0 or not proc.stdout:

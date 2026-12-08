@@ -3786,7 +3786,8 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             raise HTTPException(status_code=400, detail="text is required")
         try:
             audio, mime, engine = assistant.tts_synthesize(
-                text, payload.get("voice"), payload.get("rate"))
+                text, payload.get("voice"), payload.get("rate"),
+                payload.get("engine"))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except RuntimeError as exc:

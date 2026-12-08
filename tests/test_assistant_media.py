@@ -183,6 +183,64 @@ def test_tts_status_parses_local_engine(monkeypatch):
     assert {"id": "female3", "name": "Female3"} in out["variants"]
 
 
+def test_piper_voice_discovery(tmp_path, monkeypatch):
+    model = tmp_path / "en_US-lessac-medium.onnx"
+    model.write_bytes(b"fake")
+    (tmp_path / "en_US-lessac-medium.onnx.json").write_text("{}")
+    monkeypatch.setattr(assistant, "_piper_voice_dirs", lambda: [tmp_path])
+    assistant._PIPER_CACHE.update(at=0.0, command=None, voices=[])
+    voices = assistant._piper_voices(force=True)
+    assert voices
+    assert voices[0]["id"] == "en_US-lessac-medium"
+    assert voices[0]["language"] == "en_US"
+    assert "Lessac" in voices[0]["name"]
+
+
+def test_tts_synthesize_uses_piper(tmp_path, monkeypatch):
+    model = tmp_path / "en_US-lessac-medium.onnx"
+    model.write_bytes(b"fake")
+    captured = {}
+
+    def run(argv, **kwargs):
+        captured["argv"] = argv
+        out = argv[argv.index("-f") + 1]
+        with open(out, "wb") as fh:
+            fh.write(b"RIFF....WAVE")
+        class Proc:
+            returncode = 0
+            stderr = b""
+        return Proc()
+
+    monkeypatch.setattr(assistant, "_piper_command", lambda: ["/usr/bin/piper"])
+    monkeypatch.setattr(assistant, "_piper_voices", lambda force=False: [{
+        "id": "en_US-lessac-medium", "name": "Lessac (en_US, medium)",
+        "language": "en_US", "path": str(model),
+    }])
+    monkeypatch.setattr(assistant.subprocess, "run", run)
+    audio, mime, engine = assistant.tts_synthesize(
+        "hello there", "en_US-lessac-medium", 1.0, "piper")
+    assert audio.startswith(b"RIFF") and mime == "audio/wav"
+    assert engine == "piper"
+    argv = captured["argv"]
+    assert argv[:2] == ["/usr/bin/piper", "-m"]
+    assert argv[argv.index("-m") + 1] == str(model)
+    assert argv[argv.index("--length_scale") + 1] == "1.000"
+
+
+def test_tts_status_reports_piper(monkeypatch):
+    monkeypatch.setattr(assistant, "_tts_engine", lambda: (None, None))
+    monkeypatch.setattr(assistant, "_piper_command", lambda: ["/usr/bin/piper"])
+    monkeypatch.setattr(assistant, "_piper_voices", lambda force=False: [{
+        "id": "en_US-lessac-medium", "name": "Lessac (en_US, medium)",
+        "language": "en_US", "path": "/tmp/model.onnx",
+    }])
+    out = assistant.tts_status()
+    assert out["available"] is True
+    assert out["preferred"] == "piper"
+    assert out["piper"]["ready"] is True
+    assert out["piper"]["voices"][0]["id"] == "en_US-lessac-medium"
+
+
 def test_tts_synthesize_sanitizes_voice_and_rate(monkeypatch):
     captured = {}
 
@@ -211,7 +269,7 @@ def test_tts_routes_serve_local_audio(client, monkeypatch):
                                  "voices": [{"id": "en", "name": "default", "language": "en"}],
                                  "error": None})
     monkeypatch.setattr(assistant, "tts_synthesize",
-                        lambda text, voice=None, rate=None: (b"RIFF....WAVE", "audio/wav", "espeak"))
+                        lambda text, voice=None, rate=None, engine=None: (b"RIFF....WAVE", "audio/wav", "espeak"))
     status = client.get("/api/assistant/tts/status").json()
     assert status["available"] is True
     r = client.post("/api/assistant/tts", json={"text": "hello"})
