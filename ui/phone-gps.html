@@ -5,73 +5,590 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="dark">
-  <title>DarkSec Phone GPS</title>
+  <meta name="theme-color" content="#030705">
+  <title>DarkSec // Phone GPS Uplink</title>
   <style>
-    :root { color-scheme: dark; --green: #5dff9a; --amber: #ffd166; --red: #ff6969; }
-    * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; background: #050806; color: #d1e1d5; font: 16px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
-    main { width: min(560px, 100%); margin: 0 auto; padding: max(22px, env(safe-area-inset-top)) 18px max(22px, env(safe-area-inset-bottom)); }
-    header { border-bottom: 1px solid #284333; padding: 8px 0 16px; margin-bottom: 18px; }
-    h1 { margin: 0; color: var(--green); letter-spacing: .14em; font-size: 20px; }
-    .sub { color: #91a99a; font-size: 12px; margin-top: 4px; }
-    .box { border: 1px solid #294333; background: #09120c; padding: 14px; margin: 12px 0; border-radius: 4px; }
-    .warn { border-color: #655124; color: #f4d68b; }
-    .status { min-height: 52px; color: #9cad9f; overflow-wrap: anywhere; }
-    .status.good { color: var(--green); }
+    :root {
+      color-scheme: dark;
+      --bg: #030705;
+      --panel: #07110a;
+      --panel-2: #040b07;
+      --line: rgba(93, 255, 154, .22);
+      --line-strong: rgba(93, 255, 154, .42);
+      --acc: #5dff9a;
+      --acc-dim: #2f8f5c;
+      --acc-glow: rgba(93, 255, 154, .22);
+      --amber: #ffb02e;
+      --red: #ff5c5c;
+      --text: #d8e9dd;
+      --muted: #7f988a;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { min-height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.5 var(--mono);
+      overflow-x: hidden;
+    }
+    body[data-tone="bad"] {
+      --acc: var(--red);
+      --acc-dim: #8f2f2f;
+      --acc-glow: rgba(255, 92, 92, .22);
+      --line: rgba(255, 92, 92, .22);
+      --line-strong: rgba(255, 92, 92, .45);
+    }
+
+    /* ---------------------------------------------------------------- fx */
+    .hud {
+      position: relative;
+      width: min(620px, 100%);
+      min-height: 100dvh;
+      margin: 0 auto;
+      padding: max(14px, env(safe-area-inset-top)) 14px max(20px, env(safe-area-inset-bottom));
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      isolation: isolate;
+    }
+    .grid-bg, .scanlines, .vignette, .sweep {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: -1;
+    }
+    .grid-bg {
+      background-image:
+        linear-gradient(rgba(93, 255, 154, .05) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(93, 255, 154, .05) 1px, transparent 1px);
+      background-size: 30px 30px;
+      mask-image: radial-gradient(circle at 50% 30%, #000 0 55%, transparent 100%);
+      -webkit-mask-image: radial-gradient(circle at 50% 30%, #000 0 55%, transparent 100%);
+    }
+    .scanlines {
+      background: repeating-linear-gradient(0deg, rgba(255,255,255,.025) 0 1px, transparent 1px 4px);
+      opacity: .5;
+    }
+    .vignette {
+      background: radial-gradient(ellipse at 50% 25%, transparent 0 40%, rgba(0,0,0,.55) 100%);
+    }
+    .sweep {
+      overflow: hidden;
+    }
+    .sweep::before {
+      content: "";
+      position: absolute;
+      left: 0; right: 0; top: -20%;
+      height: 18%;
+      background: linear-gradient(180deg, transparent, rgba(93,255,154,.06), transparent);
+      animation: hudScan 7s linear infinite;
+    }
+
+    /* -------------------------------------------------------------- header */
+    .class-strip {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 5px 2px 7px;
+      border-bottom: 1px solid rgba(255, 176, 46, .28);
+      color: var(--amber);
+      font-size: 9px;
+      letter-spacing: .22em;
+      text-transform: uppercase;
+    }
+    .class-strip .dot {
+      display: inline-block;
+      width: 5px; height: 5px;
+      margin-right: 6px;
+      border-radius: 50%;
+      background: var(--amber);
+      box-shadow: 0 0 8px var(--amber);
+      animation: blink 2.4s steps(1) infinite;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding-top: 12px;
+    }
+    .emblem {
+      flex: 0 0 auto;
+      width: 46px; height: 46px;
+      display: grid;
+      place-items: center;
+      color: var(--acc);
+      border: 1px solid var(--acc);
+      background: rgba(93, 255, 154, .04);
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: .08em;
+      box-shadow: inset 0 0 26px var(--acc-glow);
+      clip-path: polygon(0 0, 76% 0, 100% 24%, 100% 100%, 24% 100%, 0 76%);
+      text-shadow: 0 0 12px var(--acc-glow);
+    }
+    .brand-copy { flex: 1 1 auto; min-width: 0; }
+    .brand h1 {
+      margin: 0;
+      color: var(--text);
+      font-size: 17px;
+      letter-spacing: .22em;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .brand .sub {
+      color: var(--muted);
+      font-size: 9px;
+      letter-spacing: .18em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .clock {
+      flex: 0 0 auto;
+      text-align: right;
+      line-height: 1.25;
+    }
+    .clock b {
+      display: block;
+      color: var(--acc);
+      font-size: 15px;
+      letter-spacing: .08em;
+      font-variant-numeric: tabular-nums;
+      text-shadow: 0 0 10px var(--acc-glow);
+    }
+    .clock small {
+      color: var(--muted);
+      font-size: 8px;
+      letter-spacing: .14em;
+    }
+
+    /* --------------------------------------------------------------- panels */
+    .panel {
+      position: relative;
+      border: 1px solid var(--line);
+      background:
+        linear-gradient(180deg, rgba(10, 24, 15, .9), rgba(3, 8, 5, .94));
+      padding: 11px 12px;
+    }
+    .panel::before, .panel::after {
+      content: "";
+      position: absolute;
+      width: 13px; height: 13px;
+      pointer-events: none;
+    }
+    .panel::before {
+      top: -1px; left: -1px;
+      border-top: 2px solid var(--acc);
+      border-left: 2px solid var(--acc);
+    }
+    .panel::after {
+      right: -1px; bottom: -1px;
+      border-right: 2px solid var(--acc);
+      border-bottom: 2px solid var(--acc);
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 8px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 9px;
+      letter-spacing: .22em;
+      text-transform: uppercase;
+    }
+    .chip {
+      padding: 2px 7px;
+      border: 1px solid var(--line-strong);
+      color: var(--acc);
+      font-size: 8px;
+      letter-spacing: .18em;
+      background: rgba(93, 255, 154, .06);
+    }
+    body[data-tone="bad"] .chip { background: rgba(255, 92, 92, .08); }
+
+    /* --------------------------------------------------------- link status */
+    .status-body {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .radar {
+      position: relative;
+      flex: 0 0 auto;
+      width: 86px; height: 86px;
+      border-radius: 50%;
+      border: 1px solid var(--line-strong);
+      background: radial-gradient(circle, rgba(93,255,154,.08), transparent 66%);
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+      box-shadow: 0 0 26px rgba(0,0,0,.6) inset;
+    }
+    .radar::before {
+      content: "";
+      position: absolute;
+      inset: 12px;
+      border-radius: 50%;
+      border: 1px dashed var(--line);
+    }
+    .radar::after {
+      content: "";
+      position: absolute;
+      inset: -1px;
+      border-radius: 50%;
+      background: conic-gradient(from 0deg, transparent 0 285deg, var(--acc-glow) 338deg, transparent 360deg);
+      animation: radarSweep 3.8s linear infinite;
+    }
+    .radar .axis-x, .radar .axis-y {
+      position: absolute;
+      background: var(--line);
+    }
+    .radar .axis-x { left: 6px; right: 6px; top: 50%; height: 1px; }
+    .radar .axis-y { top: 6px; bottom: 6px; left: 50%; width: 1px; }
+    .radar b {
+      position: relative;
+      z-index: 1;
+      color: var(--acc);
+      font-size: 10px;
+      letter-spacing: .24em;
+      text-shadow: 0 0 10px var(--acc-glow);
+    }
+    .status-copy { min-width: 0; }
+    .status {
+      min-height: 46px;
+      color: var(--text);
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+    .status.good { color: var(--acc); }
     .status.bad { color: var(--red); }
-    .fix { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .fix .cell { border: 1px solid #203529; padding: 10px; min-width: 0; }
-    .label { color: #809487; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
-    .value { color: var(--green); font-size: 17px; overflow-wrap: anywhere; }
-    button { width: 100%; min-height: 54px; margin: 8px 0; border: 1px solid var(--green); background: #0b1c11; color: var(--green); font: inherit; font-weight: 700; letter-spacing: .1em; border-radius: 4px; }
-    button:disabled { opacity: .45; }
-    button.stop { border-color: #a75353; color: #ff9a9a; background: #1b0c0c; }
-    .tiny { color: #819387; font-size: 11px; }
-    a { color: var(--green); }
-    @media (max-width: 360px) { .fix { grid-template-columns: 1fr; } }
+    .signal {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin-top: 7px;
+      color: var(--muted);
+      font-size: 8.5px;
+      letter-spacing: .18em;
+      text-transform: uppercase;
+    }
+    .led {
+      width: 6px; height: 6px;
+      border-radius: 50%;
+      background: var(--muted);
+      box-shadow: 0 0 0 transparent;
+    }
+    body[data-tone="good"] .led {
+      background: var(--acc);
+      box-shadow: 0 0 10px var(--acc);
+      animation: ledPulse 1.4s ease-in-out infinite;
+    }
+    body[data-tone="bad"] .led {
+      background: var(--red);
+      box-shadow: 0 0 10px var(--red);
+      animation: ledPulse .7s ease-in-out infinite;
+    }
+
+    /* ----------------------------------------------------------- telemetry */
+    .telemetry {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .cell {
+      position: relative;
+      border: 1px solid var(--line);
+      padding: 9px 10px 10px;
+      background: rgba(5, 13, 8, .8);
+      min-width: 0;
+    }
+    .cell::before {
+      content: "";
+      position: absolute;
+      top: 0; right: 0;
+      width: 7px; height: 7px;
+      border-top: 1px solid var(--acc);
+      border-right: 1px solid var(--acc);
+      opacity: .7;
+    }
+    .cell .label {
+      color: var(--muted);
+      font-size: 8px;
+      letter-spacing: .2em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .cell .value {
+      margin-top: 3px;
+      color: var(--acc);
+      font-size: 18px;
+      letter-spacing: .03em;
+      font-variant-numeric: tabular-nums;
+      overflow-wrap: anywhere;
+      text-shadow: 0 0 12px var(--acc-glow);
+    }
+    .cell .value.small { font-size: 13px; }
+    .meter {
+      height: 3px;
+      margin-top: 7px;
+      background: rgba(93, 255, 154, .1);
+      overflow: hidden;
+    }
+    .meter span {
+      display: block;
+      width: 0;
+      height: 100%;
+      background: var(--acc);
+      box-shadow: 0 0 8px var(--acc-glow);
+      transition: width .35s ease;
+    }
+
+    .telemetry-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      padding: 9px 10px;
+    }
+    .stat { min-width: 0; text-align: center; }
+    .stat span {
+      display: block;
+      color: var(--muted);
+      font-size: 7.5px;
+      letter-spacing: .16em;
+      text-transform: uppercase;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .stat b {
+      display: block;
+      margin-top: 2px;
+      color: var(--text);
+      font-size: 11px;
+      letter-spacing: .06em;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .stat b.ok { color: var(--acc); }
+
+    /* ------------------------------------------------------------- actions */
+    .actions { display: flex; flex-direction: column; gap: 9px; margin-top: 2px; }
+    button {
+      width: 100%;
+      min-height: 56px;
+      padding: 0 14px;
+      border: 1px solid var(--acc);
+      background:
+        linear-gradient(180deg, rgba(93,255,154,.14), rgba(93,255,154,.04));
+      color: var(--acc);
+      font: inherit;
+      font-weight: 700;
+      font-size: 13px;
+      letter-spacing: .18em;
+      text-transform: uppercase;
+      cursor: pointer;
+      clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+      transition: background .15s ease, box-shadow .15s ease, opacity .15s ease;
+      text-shadow: 0 0 10px var(--acc-glow);
+    }
+    button:active { box-shadow: inset 0 0 30px var(--acc-glow); }
+    button:disabled { opacity: .38; cursor: default; text-shadow: none; }
+    button.stop {
+      border-color: rgba(255, 92, 92, .7);
+      background: linear-gradient(180deg, rgba(255,92,92,.12), rgba(255,92,92,.03));
+      color: #ff9a9a;
+      text-shadow: 0 0 10px rgba(255,92,92,.25);
+    }
+
+    .notice {
+      border: 1px solid rgba(255, 176, 46, .25);
+      background: rgba(255, 176, 46, .04);
+      color: #d9c48d;
+      font-size: 10px;
+      line-height: 1.6;
+      padding: 9px 11px;
+    }
+    .notice b { color: var(--amber); font-weight: 700; }
+
+    footer {
+      margin-top: auto;
+      padding-top: 10px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      color: var(--muted);
+      font-size: 8px;
+      letter-spacing: .16em;
+      text-transform: uppercase;
+    }
+    footer .ok { color: var(--acc); }
+
+    @keyframes radarSweep { to { transform: rotate(360deg); } }
+    @keyframes ledPulse { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
+    @keyframes blink { 0%, 78% { opacity: 1; } 79%, 100% { opacity: .25; } }
+    @keyframes hudScan {
+      0% { transform: translateY(-10vh); }
+      100% { transform: translateY(120vh); }
+    }
+    @media (max-width: 360px) {
+      .telemetry { grid-template-columns: 1fr; }
+      .brand h1 { font-size: 15px; letter-spacing: .16em; }
+      .stat b { font-size: 10px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .radar::after, .sweep::before, .led, .class-strip .dot { animation: none !important; }
+    }
   </style>
 </head>
-<body>
-<main>
-  <header>
-    <h1>DARKSEC // PHONE GPS</h1>
-    <div class="sub">LOCAL HTTPS · TEMPORARY SESSION · NO CLOUD RELAY</div>
+<body data-tone="">
+<div class="grid-bg" aria-hidden="true"></div>
+<div class="scanlines" aria-hidden="true"></div>
+<div class="vignette" aria-hidden="true"></div>
+<div class="sweep" aria-hidden="true"></div>
+
+<div class="hud">
+  <div class="class-strip">
+    <span><i class="dot"></i>UNCLASSIFIED // LOCAL ONLY</span>
+    <span id="classRight">TLS · NO RELAY</span>
+  </div>
+
+  <header class="brand">
+    <div class="emblem" aria-hidden="true">DS</div>
+    <div class="brand-copy">
+      <h1>PHONE GPS</h1>
+      <div class="sub">TACTICAL UPLINK · BROWSER ASSIST</div>
+    </div>
+    <div class="clock">
+      <b id="clock">--:--:--</b>
+      <small id="utc">UTC --:--</small>
+    </div>
   </header>
-  <div class="box warn">
-      Only share location with the DarkSec computer you chose. Keep this page open; the session stays alive while this page is connected and will stop when you leave it, tap STOP, or the operator stops the session. The desktop saves a fix only when its operator accepts it (accepting does not close this connection).
+
+  <section class="panel" aria-label="Link status">
+    <div class="panel-head">
+      <span>LINK STATUS</span>
+      <span class="chip" id="linkChip">STANDBY</span>
+    </div>
+    <div class="status-body">
+      <div class="radar" aria-hidden="true">
+        <span class="axis-x"></span><span class="axis-y"></span><b>GPS</b>
+      </div>
+      <div class="status-copy">
+        <div id="status" class="status" role="status" aria-live="polite">Checking secure connection…</div>
+        <div class="signal"><span class="led" aria-hidden="true"></span><span id="linkText">NO LINK</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="telemetry" aria-label="Position telemetry">
+    <div class="cell">
+      <div class="label">Latitude</div>
+      <div class="value" id="lat">—</div>
+    </div>
+    <div class="cell">
+      <div class="label">Longitude</div>
+      <div class="value" id="lon">—</div>
+    </div>
+    <div class="cell">
+      <div class="label">Horizontal accuracy</div>
+      <div class="value small" id="accuracy">—</div>
+      <div class="meter" aria-hidden="true"><span id="accBar"></span></div>
+    </div>
+    <div class="cell">
+      <div class="label">Fix time</div>
+      <div class="value small" id="fixTime">—</div>
+    </div>
+  </section>
+
+  <section class="panel telemetry-strip" aria-label="Uplink telemetry">
+    <div class="stat"><span>Uplinks</span><b id="sentCount">000</b></div>
+    <div class="stat"><span>Last send</span><b id="lastSent">—</b></div>
+    <div class="stat"><span>Mode</span><b id="mode">STANDBY</b></div>
+    <div class="stat"><span>Relay</span><b class="ok">NONE</b></div>
+  </section>
+
+  <div class="actions">
+    <button id="start" type="button">START GPS SHARING</button>
+    <button id="stop" class="stop" type="button" disabled>STOP &amp; CLOSE SESSION</button>
   </div>
-  <div id="status" class="box status">Checking secure connection…</div>
-  <div class="fix">
-    <div class="cell"><div class="label">Latitude</div><div id="lat" class="value">—</div></div>
-    <div class="cell"><div class="label">Longitude</div><div id="lon" class="value">—</div></div>
-    <div class="cell"><div class="label">Horizontal accuracy</div><div id="accuracy" class="value">—</div></div>
-    <div class="cell"><div class="label">Fix time</div><div id="fixTime" class="value">—</div></div>
+
+  <div class="notice">
+    <b>LOCAL UPLINK.</b> Only share location with the DarkSec computer you chose.
+    Keep this page open — the session stays alive while this page is connected and
+    stops when you leave, tap STOP, or the operator stops it. Each fresh fix is
+    saved automatically as the desktop position. Nothing goes to a cloud relay.
   </div>
-  <button id="start">START GPS SHARING</button>
-  <button id="stop" class="stop" disabled>STOP & CLOSE SESSION</button>
-  <div class="tiny">Enable Precise Location in the browser. For best accuracy, use outdoors with a clear sky view. Location uses phone GPS/system services and may consume battery.</div>
-</main>
+
+  <footer>
+    <span>DARKSEC // NIGHTWATCH</span>
+    <span class="ok">TLS LOCAL · NO CLOUD</span>
+  </footer>
+</div>
+
 <script>
 (() => {
   const statusEl = document.getElementById('status');
   const startButton = document.getElementById('start');
   const stopButton = document.getElementById('stop');
+  const linkChip = document.getElementById('linkChip');
+  const linkText = document.getElementById('linkText');
+  const sentCountEl = document.getElementById('sentCount');
+  const lastSentEl = document.getElementById('lastSent');
+  const modeEl = document.getElementById('mode');
+  const accBar = document.getElementById('accBar');
+  const clockEl = document.getElementById('clock');
+  const utcEl = document.getElementById('utc');
   const token = new URLSearchParams(location.search).get('t');
   let watchId = null;
   let statusTimer = null;
   let pingTimer = null;
   let pollTimer = null;
+  let clockTimer = null;
   let lastSent = 0;
+  let sending = false;
+  let sentCount = 0;
   let wakeLock = null;
   let active = false;
   let stopping = false;
   let checkFailures = 0;
   history.replaceState(null, '', '/');
 
+  function chipFor(tone) {
+    if (tone === 'good') return 'UPLINK';
+    if (tone === 'bad') return 'FAULT';
+    return 'STANDBY';
+  }
+  function linkFor(tone) {
+    if (tone === 'good') return 'SECURE LINK ACTIVE';
+    if (tone === 'bad') return 'LINK ERROR — RETRYING';
+    return active ? 'AWAITING FIX' : 'NO LINK';
+  }
   function status(message, tone = '') {
     statusEl.textContent = message;
-    statusEl.className = `box status ${tone}`;
+    statusEl.className = `status ${tone}`.trim();
+    document.body.dataset.tone = tone || '';
+    linkChip.textContent = chipFor(tone);
+    linkText.textContent = linkFor(tone);
   }
+  function tickClock() {
+    const now = new Date();
+    clockEl.textContent = now.toLocaleTimeString(undefined, { hour12: false });
+    utcEl.textContent = `UTC ${String(now.getUTCHours()).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')}`;
+  }
+  tickClock();
+  clockTimer = setInterval(tickClock, 1000);
 
   async function request(path, options = {}) {
     const controller = new AbortController();
@@ -92,10 +609,17 @@
     }
   }
 
+  function accuracyQuality(accuracy) {
+    const a = Number(accuracy);
+    if (!Number.isFinite(a) || a <= 0) return 8;
+    return Math.max(6, Math.min(100, 100 - Math.min(95, a)));
+  }
+
   async function sendFix(position) {
-    if (!active || stopping) return;
+    if (!active || stopping || sending) return;
     const now = Date.now();
     if (now - lastSent < 4000) return;
+    sending = true;
     const c = position.coords;
     const payload = {
       lat: c.latitude, lon: c.longitude, accuracy_m: c.accuracy,
@@ -107,8 +631,10 @@
     document.getElementById('lat').textContent = Number(c.latitude).toFixed(6);
     document.getElementById('lon').textContent = Number(c.longitude).toFixed(6);
     document.getElementById('accuracy').textContent = `±${Number(c.accuracy).toFixed(1)} m`;
-    document.getElementById('fixTime').textContent = new Date(position.timestamp).toLocaleTimeString();
-    status('Sending this fix to the paired computer over local HTTPS…');
+    document.getElementById('fixTime').textContent = new Date(position.timestamp).toLocaleTimeString([], { hour12: false });
+    accBar.style.width = `${accuracyQuality(c.accuracy)}%`;
+    modeEl.textContent = 'TRACKING';
+    status('Transmitting fix to the paired computer over local TLS…');
     try {
       await request('/fix', {
         method: 'POST',
@@ -117,12 +643,20 @@
         timeoutMs: 12000,
       });
       lastSent = now;
+      sentCount += 1;
+      sentCountEl.textContent = String(sentCount).padStart(3, '0');
+      lastSentEl.textContent = new Date().toLocaleTimeString([], { hour12: false });
       checkFailures = 0;
-      status('Fix sent. Keep this page open; the desktop can accept fresh fixes while this connection stays active.', 'good');
+      status('Fix sent. It is saved automatically as the desktop position while this page stays open.', 'good');
     } catch (error) {
       if (!active || stopping) return;
+      // Back off instead of retrying on every GPS event; the next attempt is
+      // at most four seconds away.
+      lastSent = Date.now();
       const msg = (error && error.message) ? error.message : 'network/TLS issue';
       status(`Send retrying (${msg}). Check phone is on the same Wi-Fi/LAN, page stays open, and the local certificate was accepted.`, 'bad');
+    } finally {
+      sending = false;
     }
   }
 
@@ -132,6 +666,7 @@
       2: 'Phone location is unavailable. Check Location Services and GPS reception.',
       3: 'Location request timed out. Move outdoors and retry.',
     };
+    modeEl.textContent = 'NO FIX';
     status(messages[error.code] || `Location error: ${error.message}`, 'bad');
   }
 
@@ -151,6 +686,7 @@
     wakeLock = null;
     startButton.disabled = true;
     stopButton.disabled = true;
+    modeEl.textContent = 'STANDBY';
     if (sendStop && token) { try { await request('/stop', { method: 'POST', timeoutMs: 4000 }); } catch {} }
     status(finalMessage, tone);
   }
@@ -186,6 +722,7 @@
     checkFailures = 0;
     startButton.disabled = true;
     stopButton.disabled = false;
+    modeEl.textContent = 'ACQUIRING';
     status('Requesting phone location permission…');
     try {
       if (navigator.wakeLock?.request) wakeLock = await navigator.wakeLock.request('screen');
@@ -202,10 +739,8 @@
       enableHighAccuracy: true, maximumAge: 0, timeout: 20000,
     });
     // Fallback: some browsers/devices fire watchPosition rarely when stationary.
-    // Periodically request a fresh fix so the desktop keeps receiving updates and
-    // the accepted fix does not go stale while the phone page stays open.
     const pollFix = () => {
-      if (!active || stopping) return;
+      if (!active || stopping || sending) return;
       navigator.geolocation.getCurrentPosition(sendFix, () => {}, {
         enableHighAccuracy: true, maximumAge: 0, timeout: 15000,
       });

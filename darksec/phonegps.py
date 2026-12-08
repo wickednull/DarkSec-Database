@@ -356,6 +356,11 @@ class PhoneGpsBridge:
             if not (now - 120 <= fix_epoch <= now + 300):
                 raise PhoneGpsError("Phone fix is stale or its clock is more than five minutes ahead.")
             if now - self._last_receive < MIN_FIX_INTERVAL_SECONDS:
+                # watchPosition and the getCurrentPosition fallback can fire
+                # together. Coalesce the duplicate as a success instead of
+                # returning 429, which made the phone page retry forever.
+                if self._latest_fix is not None:
+                    return dict(self._latest_fix)
                 raise PhoneGpsError("GPS updates are arriving too quickly.", 429)
             fix = {
                 "lat": lat, "lon": lon, "accuracy_m": accuracy,

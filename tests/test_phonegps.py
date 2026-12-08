@@ -36,3 +36,28 @@ def test_receive_invokes_fix_callback_and_marks_accepted():
         "timestamp_ms": int(now * 1000),
     })
     assert again["accepted"] is False
+
+
+def test_rapid_fix_is_coalesced_instead_of_rejected():
+    bridge = phonegps.PhoneGpsBridge()
+    now = time.time()
+    bridge._session = {
+        "token": "tok", "id": "session", "url": "https://192.0.2.1/",
+        "expires_epoch": now + 60,
+        "expires_at": "2026-12-07T19:00:00+00:00",
+    }
+    bridge._touch_locked = lambda: None
+    bridge._last_receive = now
+    bridge._latest_fix = {
+        "lat": 1.0, "lon": 2.0, "accuracy_m": 5.0,
+        "received_at": "2026-12-07T18:59:59+00:00", "received_epoch": now,
+        "accepted": True,
+    }
+    calls = []
+    bridge.set_fix_callback(lambda fix: calls.append(fix) or True)
+    out = bridge.receive("tok", {
+        "lat": 39.7, "lon": -105.0, "accuracy_m": 8.0,
+        "timestamp_ms": int(now * 1000),
+    })
+    assert out["lat"] == 1.0          # previous fix returned as success
+    assert calls == []                # no duplicate accept/write
