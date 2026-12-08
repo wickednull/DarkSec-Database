@@ -256,16 +256,25 @@ def _tts_engine() -> tuple[str | None, str | None]:
 
 
 def tts_status() -> dict:
-    """Report whether local system speech is available and list its voices."""
+    """Report whether local system speech is available and list its voices.
+
+    espeak-ng's base voices are languages; it also ships character/style
+    variants (+adam, +f3, +m3, +whisper) that sound less mechanical. Those are
+    returned separately so the UI can combine them with any language.
+    """
     engine, name = _tts_engine()
     voices: list[dict] = []
+    variants: list[dict] = []
     error = None
+
+    def _run(args: list[str]) -> str:
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=5)
+        return proc.stdout or ""
+
     if engine:
         try:
-            proc = subprocess.run([engine, "--voices"], capture_output=True,
-                                  text=True, timeout=5)
             seen: set[str] = set()
-            for line in (proc.stdout or "").splitlines()[1:]:
+            for line in _run([engine, "--voices"]).splitlines()[1:]:
                 parts = line.split()
                 if len(parts) < 4:
                     continue
@@ -274,10 +283,30 @@ def tts_status() -> dict:
                     continue
                 seen.add(lang)
                 voices.append({"id": lang, "name": label, "language": lang})
-                if len(voices) >= 80:
-                    break
+            # English first (plain "en", then en-US/en-GB/etc.), then the rest.
+            voices.sort(key=lambda v: (
+                0 if v["id"] == "en" else 1 if v["id"].startswith("en") else 2,
+                v["id"],
+            ))
+            voices = voices[:80]
         except Exception as exc:
             error = f"{type(exc).__name__}: {str(exc)[:200]}"
+        try:
+            seen: set[str] = set()
+            for line in _run([engine, "--voices=variant"]).splitlines()[1:]:
+                parts = line.split()
+                if len(parts) < 4 or parts[1].lower() != "variant":
+                    continue
+                label = parts[3]
+                vid = re.sub(r"[^A-Za-z0-9_+-]", "", label).lower()
+                if not vid or vid in seen:
+                    continue
+                seen.add(vid)
+                variants.append({"id": vid, "name": label})
+            variants.sort(key=lambda v: v["name"].lower())
+            variants = variants[:80]
+        except Exception:
+            variants = []
     else:
         error = ("No local speech engine found. Install espeak-ng "
                  "(Linux/Pi: sudo apt install espeak-ng).")
@@ -285,6 +314,7 @@ def tts_status() -> dict:
         "available": bool(engine),
         "engine": name or "",
         "voices": voices,
+        "variants": variants,
         "error": None if engine else error,
         "install_hint": "" if engine else "sudo apt install espeak-ng",
         "local_only": True,

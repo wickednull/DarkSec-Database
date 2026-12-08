@@ -165,11 +165,22 @@ def test_tts_status_parses_local_engine(monkeypatch):
 
     monkeypatch.setattr(assistant.shutil, "which",
                         lambda name: "/usr/bin/espeak" if name == "espeak" else None)
-    monkeypatch.setattr(assistant.subprocess, "run", lambda *a, **k: Proc())
+    class Variants:
+        stdout = ("Pty Language Age/Gender VoiceName File Other Languages\n"
+                  " 5  variant  --/M  Adam  !v/adam\n"
+                  " 5  variant  --/F  Female3  !v/f3\n")
+
+    def run(argv, **kwargs):
+        return Variants() if "--voices=variant" in argv else Proc()
+
+    monkeypatch.setattr(assistant.subprocess, "run", run)
     out = assistant.tts_status()
     assert out["available"] is True
     assert out["engine"] == "espeak"
     assert {"id": "en", "name": "default", "language": "en"} in out["voices"]
+    assert out["voices"][0]["id"] == "en"
+    assert {"id": "adam", "name": "Adam"} in out["variants"]
+    assert {"id": "female3", "name": "Female3"} in out["variants"]
 
 
 def test_tts_synthesize_sanitizes_voice_and_rate(monkeypatch):

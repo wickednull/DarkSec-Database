@@ -101,7 +101,8 @@ async function speakServer(text, onState = null) {
       method: "POST", credentials: "same-origin", headers,
       body: JSON.stringify({
         text: clean,
-        voice: prefGet("darksec.assistant.sysVoice", "en"),
+        voice: [prefGet("darksec.assistant.sysVoice", "en"),
+                prefGet("darksec.assistant.sysVariant", "")].filter(Boolean).join("+"),
         rate: Number(prefGet("darksec.assistant.rate", "1")) || 1,
       }),
     });
@@ -1006,6 +1007,7 @@ export async function render(root) {
 
   const ttsStatus = await api.get("/api/assistant/tts/status").catch(() => null);
   const ttsVoices = Array.isArray(ttsStatus?.voices) ? ttsStatus.voices : [];
+  const ttsVariants = Array.isArray(ttsStatus?.variants) ? ttsStatus.variants : [];
   const engineSel = select([
     { value: "auto", label: "Auto (browser, else system)" },
     { value: "browser", label: "Browser voices" },
@@ -1015,10 +1017,15 @@ export async function render(root) {
     { value: "en", label: "English (en)" },
     ...ttsVoices.filter(v => v.id !== "en").map(v => ({ value: v.id, label: `${v.name || v.id} (${v.id})` })),
   ], prefGet("darksec.assistant.sysVoice", "en"));
+  const sysVariantSel = select([
+    { value: "", label: "Default" },
+    ...ttsVariants.map(v => ({ value: v.id, label: v.name || v.id })),
+  ], prefGet("darksec.assistant.sysVariant", ""));
   engineSel.addEventListener("change", () => prefSet("darksec.assistant.ttsEngine", engineSel.value || "auto"));
   sysVoiceSel.addEventListener("change", () => prefSet("darksec.assistant.sysVoice", sysVoiceSel.value || "en"));
+  sysVariantSel.addEventListener("change", () => prefSet("darksec.assistant.sysVariant", sysVariantSel.value || ""));
   const ttsNote = ttsStatus?.available
-    ? h("div", { class: "tiny muted", text: `Local system TTS ready via ${ttsStatus.engine}; ${ttsVoices.length} voice(s).` })
+    ? h("div", { class: "tiny muted", text: `Local system TTS ready via ${ttsStatus.engine}; ${ttsVoices.length} voice(s), ${ttsVariants.length} style(s).` })
     : h("div", { class: "tiny amber", text: ttsStatus?.error || "System TTS unavailable. Install espeak-ng for speech when the browser has no voices." });
 
   const voiceSel = select([{ value: "", label: "Loading browser voices…" }], prefGet("darksec.assistant.voice", ""));
@@ -1052,6 +1059,7 @@ export async function render(root) {
       field("SPEECH ENGINE", engineSel, "Auto uses a browser voice when one is installed, otherwise the local system voice."),
       field("OUTPUT VOICE", voiceSel, "Browser voice. This list can be empty on minimal Chromium builds."),
       field("SYSTEM VOICE", sysVoiceSel, "Used by espeak-ng/espeak; stays on this device."),
+      field("SYSTEM STYLE", sysVariantSel, "espeak-ng styles such as Adam, Alex or f3 sound less flat than Default. Piper voices are more natural still."),
       field("SPEECH RATE", rateSel),
       ttsNote,
       h("div", { class: "row wrap gap-6" },
