@@ -3456,6 +3456,65 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
     async def assistant_models(request: Request, fresh: bool = False):
         return await run_in_threadpool(assistant.list_models, db(request), fresh)
 
+    # Ollama runtime setup (operator-initiated; one job at a time).
+    @app.get("/api/assistant/runtime")
+    def assistant_runtime():
+        from . import ollama_admin
+        return ollama_admin.runtime_status()
+
+    @app.post("/api/assistant/install")
+    def assistant_install(request: Request):
+        from . import ollama_admin
+        try:
+            job = ollama_admin.start_install()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        db(request).audit("OLLAMA_INSTALL", f"job={job['id']}",
+                          request.client.host if request.client else "")
+        return job
+
+    @app.post("/api/assistant/pull")
+    def assistant_pull(request: Request, payload: dict = Body(...)):
+        from . import ollama_admin
+        try:
+            job = ollama_admin.start_pull(str(payload.get("model") or ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        db(request).audit("OLLAMA_PULL", f"model={job['model']} job={job['id']}",
+                          request.client.host if request.client else "")
+        return job
+
+    @app.post("/api/assistant/serve")
+    def assistant_serve(request: Request):
+        from . import ollama_admin
+        try:
+            out = ollama_admin.start_serve()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        db(request).audit("OLLAMA_SERVE", str(out.get("log") or "")[:300],
+                          request.client.host if request.client else "")
+        return out
+
+    @app.get("/api/assistant/jobs/{job_id}")
+    def assistant_job(job_id: str):
+        from . import ollama_admin
+        job = ollama_admin.job_status(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Unknown Ollama job")
+        return job
+
+    @app.post("/api/assistant/jobs/{job_id}/cancel")
+    def assistant_job_cancel(job_id: str, request: Request):
+        from . import ollama_admin
+        job = ollama_admin.cancel_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Unknown Ollama job")
+        db(request).audit("OLLAMA_CANCEL", f"job={job_id}",
+                          request.client.host if request.client else "")
+        return job
+
     @app.post("/api/assistant/warm")
     async def assistant_warm(request: Request, payload: dict = Body(default={})):
         """Preload a model so the first chat does not wait for the cold load."""

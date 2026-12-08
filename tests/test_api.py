@@ -1681,3 +1681,33 @@ def test_map_auto_resume_setting_round_trips(client):
         assert r.json()["map_auto_resume"] is True
     finally:
         client.put("/api/settings", json={"map_auto_resume": False})
+
+
+def test_assistant_runtime_endpoint(client):
+    out = client.get("/api/assistant/runtime").json()
+    assert "installed" in out
+    assert isinstance(out.get("models"), list)
+    assert len(out["models"]) == 4
+
+
+def test_assistant_pull_rejects_bad_model(client):
+    r = client.post("/api/assistant/pull", json={"model": "; rm -rf /"})
+    assert r.status_code == 400
+
+
+def test_assistant_pull_requires_installation(client, monkeypatch):
+    from darksec import ollama_admin
+
+    monkeypatch.setattr(ollama_admin, "_which", lambda name: None)
+    r = client.post("/api/assistant/pull", json={"model": "llama3.2:3b"})
+    assert r.status_code == 409
+
+
+def test_assistant_install_reports_the_manual_command(client, monkeypatch):
+    from darksec import ollama_admin
+
+    monkeypatch.setattr(ollama_admin, "_install_plan", lambda: {
+        "command": "echo install-ollama", "argv": None, "note": "manual"})
+    r = client.post("/api/assistant/install")
+    assert r.status_code == 409
+    assert "echo install-ollama" in r.json()["detail"]

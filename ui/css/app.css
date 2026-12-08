@@ -240,6 +240,8 @@ code, kbd, pre { font-family: var(--font-mono); }
 *::-webkit-scrollbar-thumb:hover { background: rgba(var(--acc-rgb), 0.44); background-clip: padding-box; }
 *::-webkit-scrollbar-track { background: transparent; }
 
+[hidden] { display: none !important; }
+
 /* ------------------------------------------------------------------ boot */
 .boot {
   position: fixed; inset: 0; z-index: 9999; display: grid; place-content: center;

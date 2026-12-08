@@ -843,6 +843,192 @@ export async function render(root) {
       h("div", { class: "callout small amber", text: "Medical record tools are read-only and expose patient identities, vitals and medication history to the local model. Verify patient identity and do not treat AI output as diagnosis or prescription." }),
       h("div", { class: "callout small amber", text: "Encrypted chat history stores conversation titles and messages with the vault key. The vault must be configured and unlocked; when it is locked, chats are not saved and history cannot be read. Toggling the setting migrates existing history while the vault is unlocked." })));
   assistantSafety.classList.add("warn");
+  /* ------------------------------------------------- Ollama runtime */
+  const ollamaRuntimeBox = h("div", { class: "col gap-8" });
+  const ollamaJobLog = h("pre", {
+    class: "update-log",
+    style: { margin: 0, whiteSpace: "pre-wrap", maxHeight: "170px" },
+    text: "No setup job running.",
+  });
+  const ollamaCancel = btn("CANCEL JOB", { size: "sm", tone: "danger", onClick: async () => {
+    if (!ollamaJobId) return;
+    try {
+      await api.post(`/api/assistant/jobs/${encodeURIComponent(ollamaJobId)}/cancel`, {});
+      toast("Cancelling Ollama job…", "warn");
+    } catch (err) { toast(err.message || "Could not cancel the job", "error"); }
+  } });
+  ollamaCancel.hidden = true;
+  const ollamaCustom = input({ placeholder: "custom model, e.g. deepseek-r1:8b or hf.co/user/repo:tag" });
+  let ollamaRuntime = null;
+  let ollamaJobId = null;
+  let ollamaPollTimer = null;
+
+  const ollamaPanel = panel({
+    title: "Ollama runtime",
+    sub: "Local model engine · install, start and pull",
+    icon: "cpu",
+    cls: "span-2",
+    body: h("div", { class: "col gap-8" },
+      ollamaRuntimeBox,
+      h("div", { class: "row gap-6", style: { alignItems: "flex-end" } },
+        h("div", { class: "grow" }, field("CUSTOM MODEL", ollamaCustom,
+          "Any Ollama model name; pulled with `ollama pull`. Model names are validated.")),
+        btn("PULL CUSTOM", { size: "sm", icon: "download", onClick: () => pullOllama(ollamaCustom.value.trim()) })),
+      h("div", { class: "row gap-6" },
+        h("span", { class: "tiny muted grow", text: "Setup log · newest first" }),
+        ollamaCancel),
+      ollamaJobLog),
+  });
+
+  async function loadOllamaRuntime() {
+    try {
+      const [rt, st] = await Promise.all([
+        api.get("/api/assistant/runtime"),
+        api.get("/api/assistant/status").catch(() => null),
+      ]);
+      ollamaRuntime = {
+        ...rt,
+        reachable: !!st?.reachable,
+        statusError: st?.error || "",
+        configured: st?.model || "",
+        installedModels: (st?.models || []).map((m) => m.name),
+      };
+    } catch (err) {
+      ollamaRuntime = { statusError: err.message };
+    }
+    renderOllamaRuntime();
+  }
+
+  function renderOllamaRuntime() {
+    ollamaRuntimeBox.replaceChildren();
+    const rt = ollamaRuntime || {};
+    if (!rt.platform) {
+      ollamaRuntimeBox.appendChild(h("div", { class: "callout danger",
+        text: rt.statusError || "Ollama runtime status unavailable" }));
+      return;
+    }
+    const installedNames = new Set((rt.installedModels || []).map((n) => String(n)));
+    ollamaRuntimeBox.appendChild(h("div", { class: "tiny muted wrap-any", text:
+      `${rt.installed ? `Engine installed${rt.version ? ` · ${rt.version}` : ""}` : "Engine not installed"} · ` +
+      `${rt.reachable ? "daemon reachable" : "daemon not reachable"}` +
+      (rt.configured ? ` · active model ${rt.configured}` : " · no active model") }));
+
+    const actions = h("div", { class: "row gap-6 wrap" });
+    if (!rt.installed && rt.install_command) {
+      actions.appendChild(btn("INSTALL OLLAMA", { size: "sm", tone: "primary", icon: "download",
+        disabled: !rt.can_install, onClick: installOllama }));
+      actions.appendChild(btn("COPY COMMAND", { size: "sm", tone: "ghost",
+        onClick: () => copyText(rt.install_command) }));
+    }
+    if (rt.installed && !rt.reachable) {
+      actions.appendChild(btn("START OLLAMA", { size: "sm", tone: "primary", icon: "play",
+        onClick: startOllamaServer }));
+    }
+    actions.appendChild(btn("REFRESH", { size: "sm", tone: "ghost", onClick: loadOllamaRuntime }));
+    ollamaRuntimeBox.appendChild(actions);
+
+    if (!rt.installed && rt.install_command) {
+      ollamaRuntimeBox.appendChild(h("div", { class: "tiny muted wrap-any", text:
+        `${rt.install_note || "Install Ollama, then press REFRESH."} ` +
+        `Command: ${rt.install_command}` }));
+    }
+
+    const models = rt.models || [];
+    if (models.length) {
+      ollamaRuntimeBox.appendChild(h("div", { class: "settings-subhead", text: "Curated models" }));
+      const list = h("div", { class: "col gap-6" });
+      for (const m of models) {
+        const isInstalled = installedNames.has(m.name)
+          || installedNames.has(String(m.name).split(":")[0]);
+        const isActive = rt.configured === m.name;
+        const actionsCell = h("div", { class: "row gap-6" });
+        if (isActive) actionsCell.appendChild(badge("ACTIVE", "green"));
+        else if (isInstalled) actionsCell.appendChild(btn("USE", { size: "sm", tone: "ghost",
+          onClick: () => useOllamaModel(m.name) }));
+        else actionsCell.appendChild(btn("PULL", { size: "sm", tone: "primary", icon: "download",
+          onClick: () => pullOllama(m.name) }));
+        list.appendChild(h("div", { class: "list-item" },
+          h("div", { class: "li-main" },
+            h("div", { class: "li-title", text: `${m.name}${m.label ? ` · ${m.label}` : ""}` }),
+            h("div", { class: "li-sub", text: `${m.size || ""}${m.note ? ` · ${m.note}` : ""}` })),
+          actionsCell));
+      }
+      ollamaRuntimeBox.appendChild(list);
+    }
+  }
+
+  async function startOllamaJob(path, body, label) {
+    try {
+      const job = await api.post(path, body);
+      ollamaJobId = job.id;
+      ollamaCancel.hidden = false;
+      ollamaJobLog.textContent = `${label}…`;
+      ollamaPoll();
+    } catch (err) {
+      toast(err.message || `${label} failed`, "error");
+    }
+  }
+  function installOllama() {
+    startOllamaJob("/api/assistant/install", {}, "Installing Ollama");
+  }
+  function pullOllama(model) {
+    if (!model) { toast("Enter a model name", "warn"); return; }
+    startOllamaJob("/api/assistant/pull", { model }, `Pulling ${model}`);
+  }
+  async function startOllamaServer() {
+    try {
+      await api.post("/api/assistant/serve", {});
+      toast("Starting Ollama…", "warn");
+      setTimeout(loadOllamaRuntime, 1800);
+    } catch (err) { toast(err.message || "Could not start Ollama", "error"); }
+  }
+  async function useOllamaModel(model) {
+    try {
+      await store.saveSettings({ ollama_model: model });
+      ollamaModel.value = model;
+      toast(`Active model: ${model}`, "success");
+      await loadOllamaRuntime();
+      await testAssistant();
+    } catch (err) { toast(err.message || "Could not set the model", "error"); }
+  }
+  async function ollamaPoll() {
+    if (ollamaPollTimer) { clearTimeout(ollamaPollTimer); ollamaPollTimer = null; }
+    if (!ollamaJobId) return;
+    try {
+      const job = await api.get(`/api/assistant/jobs/${encodeURIComponent(ollamaJobId)}`);
+      // Newest first, matching the other logs in the app.
+      ollamaJobLog.textContent = (job.log || []).slice(-120).reverse().join("\n") || "Starting…";
+      if (job.state === "running") {
+        ollamaPollTimer = setTimeout(ollamaPoll, 1200);
+        return;
+      }
+      ollamaJobId = null;
+      ollamaCancel.hidden = true;
+      if (job.state === "done") {
+        toast(job.kind === "install" ? "Ollama installed" : `Pulled ${job.model || "model"}`, "success");
+      } else if (job.state === "cancelled") {
+        toast("Ollama job cancelled", "warn");
+      } else {
+        toast(job.error || `Ollama job ${job.state}`, "error");
+      }
+      await loadOllamaRuntime();
+      // If nothing was configured yet, the model just pulled becomes active.
+      if (job.kind === "pull" && job.model && !ollamaRuntime?.configured) {
+        try {
+          await store.saveSettings({ ollama_model: job.model });
+          ollamaModel.value = job.model;
+          toast(`Active model set to ${job.model}`, "success");
+        } catch { /* leave the operator to press USE */ }
+      }
+      await testAssistant();
+    } catch (err) {
+      ollamaJobLog.textContent = `Status unavailable: ${err.message}`;
+      ollamaPollTimer = setTimeout(ollamaPoll, 3000);
+    }
+  }
+  cleanups.push(() => { if (ollamaPollTimer) clearTimeout(ollamaPollTimer); });
+  loadOllamaRuntime();
+
   const assistantPanel = panel({
     title: "Delamain / Ollama",
     sub: "Local AI model integration for assistant chat and field support",
@@ -877,6 +1063,7 @@ export async function render(root) {
         assistantSafety)),
   });
   addSectionHead("assistant");
+  grid.appendChild(ollamaPanel);
   grid.appendChild(assistantPanel);
 
   async function saveAssistant() {

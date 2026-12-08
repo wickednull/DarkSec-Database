@@ -128,7 +128,7 @@ Delamain uses a locally running [Ollama](https://ollama.com) instance. NIGHTWATC
 ollama pull llama3.2
 ```
 
-Set the endpoint (default `http://127.0.0.1:11434`) and model name in **Settings → Assistant**. Only local endpoints are used; nothing gets sent to a cloud service.
+**Settings → Assistant → Ollama runtime** can install the engine (official installer, or Homebrew on macOS), start a stopped daemon, and pull one of four curated models or any custom model name, with a streaming log. Set the endpoint (default `http://127.0.0.1:11434`) and model name there. Only local endpoints are used; nothing gets sent to a cloud service.
 
 **Personalities** — Settings → Assistant includes three editable starting personalities for Delamain (**Field standard**, **Dry wit**, **Mentor**). Pick one to change how it sounds and what it emphasizes. **EDIT** changes the selected personality, **NEW** adds another (up to 12), and **DELETE** removes one (at least one always stays). The selected personality's text is the system prompt sent to the model, and the hard safety/tool limits are present in every starting prompt. If you had a custom system prompt from an older install, it's kept as the first personality during upgrade.
 
