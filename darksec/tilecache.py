@@ -23,6 +23,7 @@ and is kept only as a fallback.
 from __future__ import annotations
 
 import copy
+import errno
 import filecmp
 import hashlib
 import json
@@ -308,6 +309,34 @@ def validate_cache_path(raw: str | None, create: bool = True) -> Path:
     return path.resolve()
 
 
+MIN_FREE_CACHE_BYTES = 50 * 1024 * 1024
+
+
+def _cache_blocked() -> tuple[str | None, str | None]:
+    """Why the tile cache cannot be written right now, or (None, None).
+
+    Used to hold a download instead of counting every remaining tile as a
+    provider failure when the USB is unplugged or the disk fills up.
+    """
+    root = cache_root()
+    try:
+        if not root.exists():
+            root.mkdir(parents=True, exist_ok=True)
+        if not root.is_dir():
+            return "cache", "Tile cache folder is unavailable (drive removed?)"
+    except OSError as exc:
+        return "cache", f"Tile cache folder is unavailable: {exc.strerror or exc}"
+    if not os.access(root, os.W_OK | os.X_OK):
+        return "cache", "Tile cache folder is read-only"
+    try:
+        free = shutil.disk_usage(str(root)).free
+    except OSError:
+        return "cache", "Tile cache folder is unavailable"
+    if free < MIN_FREE_CACHE_BYTES:
+        return "disk", f"Less than {MIN_FREE_CACHE_BYTES // (1024 * 1024)} MB free on the tile cache drive"
+    return None, None
+
+
 def disk_info(path: str | Path | None = None) -> dict:
     """Free/total space for the active cache (or a candidate) folder."""
     target = Path(path).expanduser() if path else cache_root()
@@ -574,6 +603,14 @@ class TileBlocked(Exception):
     """The provider refused the request (policy block, quota, auth)."""
 
 
+class TileCacheUnavailable(Exception):
+    """The tile cache could not be written (drive removed, read-only, full)."""
+
+    def __init__(self, message: str, full: bool = False):
+        super().__init__(message)
+        self.full = bool(full)
+
+
 def fetch_tile(z: int, x: int, y: int, source: str = DEFAULT_SOURCE) -> Optional[bytes]:
     """Fetch a single tile, validate it, cache it. Returns bytes or None."""
     src = TILE_SOURCES.get(source)
@@ -636,14 +673,15 @@ def fetch_tile(z: int, x: int, y: int, source: str = DEFAULT_SOURCE) -> Optional
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_bytes(data)
         tmp.replace(p)
-    except OSError:
+    except OSError as exc:
         # Removable media unplugged/full/read-only: keep the downloaded bytes
-        # for this request but do not claim they were cached.
+        # for this request but do not claim they were cached. Callers pause a
+        # job instead of counting every remaining tile as a provider failure.
         try:
             tmp.unlink()
         except OSError:
             pass
-        return None
+        raise TileCacheUnavailable(str(exc), full=(exc.errno == errno.ENOSPC)) from exc
     key = (source, int(z), int(x), int(y))
     _mem_put(key, data)
     _neg_drop(key)
@@ -738,7 +776,7 @@ def _fetch_worker() -> None:
             if is_online(block=False) and not _source_in_cooldown(source):
                 try:
                     data = fetch_tile(z, x, y, source)
-                except TileBlocked:
+                except (TileBlocked, TileCacheUnavailable):
                     data = None
                 if data:
                     # fetch_tile already does this, but a custom/older fetch
@@ -1068,6 +1106,7 @@ def _load_jobs() -> None:
                           "(SELECT id FROM tile_jobs ORDER BY updated DESC LIMIT ?)",
                           (JOB_HISTORY_LIMIT * 2,))
                 rows = d.query("SELECT * FROM tile_jobs ORDER BY updated DESC")
+                auto_resume = bool(d.get_setting("map_auto_resume", False))
             finally:
                 d.close()
         except Exception:
@@ -1086,7 +1125,22 @@ def _load_jobs() -> None:
                 interrupted.append(job)
             _jobs[job_id] = job
     for job in interrupted:
-        _persist_job(job, force=True)
+        if auto_resume:
+            # Operator opted in: continue the pack that was running when the
+            # app closed, from its saved cursor.
+            job["state"] = "running"
+            job["pause_kind"] = None
+            job["pause_reason"] = None
+            job["cancel"] = False
+            job["pause_requested"] = False
+            job["paused"] = False
+            job["finished"] = None
+            job["started"] = time.time()
+            _job_log(job, "Auto-resuming after restart.", "info")
+            _persist_job(job, force=True)
+            _launch_job(job)
+        else:
+            _persist_job(job, force=True)
 
 
 def start_download(lat_min, lon_min, lat_max, lon_max, zoom_min, zoom_max,
@@ -1360,8 +1414,18 @@ def _pause_hold(job: dict, source: str, stalled_since: float | None) -> bool:
     """
     while True:
         kind = reason = None
+        cache_kind = cache_reason = None
+        if job.get("cache_hold"):
+            cache_kind, cache_reason = _cache_blocked()
+            if cache_kind is None:
+                job["cache_hold"] = False
+                job["cache_full"] = False
+                _job_log(job, "Tile cache is writable again — resuming.", "success")
+                _persist_job(job, force=True)
         if job.get("pause_requested"):
             kind, reason = "operator", "Paused by operator"
+        elif cache_kind:
+            kind, reason = cache_kind, cache_reason
         elif _source_in_cooldown(source):
             name = TILE_SOURCES.get(source, {}).get("name", source)
             kind, reason = "source", f"{name} is unreachable — waiting for it to come back"
@@ -1404,12 +1468,17 @@ def _run_job(job: dict) -> None:
     # while the cache tree is walked — on a USB drive that walk can take a
     # minute, and the panel used to sit at "0/?" the whole time.
     queued = 0
+    expected_bytes = 0
     for _src in sources:
+        avg_kb = ESTIMATED_TILE_KB.get(_src, 18)
         for z in range(int(zmin), int(zmax) + 1):
             nx = _lon_tile_count(bbox[1], bbox[3], z)
             ny = lat_to_tile(bbox[0], z) - lat_to_tile(bbox[2], z) + 1
-            queued += max(0, nx) * max(0, ny)
+            count = max(0, nx) * max(0, ny)
+            queued += count
+            expected_bytes += count * avg_kb * 1024
     job["total"] = queued
+    job["est_bytes"] = int(expected_bytes)
     if start_at:
         _job_log(job, f"{queued:,} tiles in range · resuming at {start_at:,}")
     elif job.get("attempts", 1) <= 1:
@@ -1465,6 +1534,15 @@ def _run_job(job: dict) -> None:
                 job["state"] = "blocked"
                 _job_log(job, f"Provider blocked the download: {exc}", "error")
                 break
+            except TileCacheUnavailable as exc:
+                # Do not charge the tile as a failure or advance the cursor:
+                # hold the pack until the drive returns, then retry this tile.
+                job["cache_hold"] = True
+                job["cache_full"] = bool(getattr(exc, "full", False))
+                if stalled_since is None:
+                    stalled_since = time.monotonic()
+                job["cache_error"] = str(exc)
+                continue
             if data:
                 job["downloaded"] += 1
                 job["bytes_added"] += len(data)
@@ -1510,6 +1588,10 @@ def _run_job(job: dict) -> None:
         job["finished"] = time.time() if state in ("done", "error", "blocked", "cancelled") else None
         job["paused"] = False
         job["current"] = None
+        if state in ("done", "error", "blocked", "cancelled"):
+            job["cache_hold"] = False
+            job["pause_kind"] = None
+            job["pause_reason"] = None
         if state == "done":
             _job_log(job, f"Finished: {job['downloaded']:,} new · "
                           f"{job['already_cached']:,} already cached · "
@@ -1816,8 +1898,15 @@ def _iter_image_entries(base: Path):
         for entry in entries:
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    name = entry.name
-                    z = int(name) if name.isdigit() else zoom
+                    # Only the first directory under the source is the zoom;
+                    # deeper levels are x/y (also numeric, which used to
+                    # overwrite the zoom and make every z-range wrong).
+                    z = zoom
+                    if z is None:
+                        try:
+                            z = int(entry.name)
+                        except ValueError:
+                            z = None
                     stack.append((Path(entry.path), z))
                 elif (entry.is_file(follow_symlinks=False)
                       and os.path.splitext(entry.name)[1].lower() in _IMAGE_SUFFIXES):
@@ -1881,6 +1970,7 @@ def _compute_stats(source: Optional[str] = None, progress_key=None) -> dict:
                               files_found=found, files=0, sources_done=0,
                               current_source=None, source_index=0)
     out = []
+    global_zooms: dict[int, list[int]] = {}
     total_tiles = 0
     total_bytes = 0
     total_disk_bytes = 0
@@ -1894,6 +1984,7 @@ def _compute_stats(source: Optional[str] = None, progress_key=None) -> dict:
         size = 0
         disk_size = 0
         min_z, max_z = 99, 0
+        zoom_stats: dict[int, list[int]] = {}
         if base.exists():
             for z, n_bytes, n_disk in _walk_images(base):
                 tiles += 1
@@ -1907,8 +1998,14 @@ def _compute_stats(source: Optional[str] = None, progress_key=None) -> dict:
                                           disk_bytes=seen_disk, current_source=src,
                                           source_index=index)
                 if z is not None:
-                    min_z = min(min_z, z)
-                    max_z = max(max_z, z)
+                    zz = int(z)
+                    min_z = min(min_z, zz)
+                    max_z = max(max_z, zz)
+                    for bucket in (zoom_stats.setdefault(zz, [0, 0, 0]),
+                                   global_zooms.setdefault(zz, [0, 0, 0])):
+                        bucket[0] += 1
+                        bucket[1] += n_bytes
+                        bucket[2] += n_disk
         _scan_progress_update(progress_key, files=seen_files, bytes=seen_bytes,
                               disk_bytes=seen_disk, current_source=src,
                               source_index=index, sources_done=index)
@@ -1924,6 +2021,9 @@ def _compute_stats(source: Optional[str] = None, progress_key=None) -> dict:
             "disk_bytes": disk_size,
             "disk_mb": round(disk_size / (1024 * 1024), 2),
             "zoom_range": [min_z, max_z] if tiles else [],
+            "zooms": [{"z": zz, "tile_count": vals[0], "total_bytes": vals[1],
+                       "disk_bytes": vals[2]}
+                      for zz, vals in sorted(zoom_stats.items())],
             "max_zoom": meta.get("max_zoom"),
             "attribution": meta.get("attribution", ""),
         })
@@ -1938,6 +2038,14 @@ def _compute_stats(source: Optional[str] = None, progress_key=None) -> dict:
         "free_bytes": info["free_bytes"],
         "free_gb": info["free_gb"],
         "sources": out,
+        # Where the bytes actually are, and how much the filesystem wastes on
+        # tiny files (the difference between logical size and allocation).
+        "zoom_breakdown": [{"z": zz, "tile_count": vals[0], "total_bytes": vals[1],
+                            "disk_bytes": vals[2]}
+                           for zz, vals in sorted(global_zooms.items())],
+        "overhead_bytes": max(0, total_disk_bytes - total_bytes),
+        "overhead_pct": (round((total_disk_bytes - total_bytes) * 100 / total_bytes, 1)
+                         if total_bytes else 0.0),
     }
     if source:
         match = next((s for s in out if s["source"] == source), None)

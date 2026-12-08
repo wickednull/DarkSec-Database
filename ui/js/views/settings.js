@@ -529,6 +529,7 @@ export async function render(root) {
   const cacheRow = h("div", { class: "row gap-6 wrap" }, h("div", { class: "grow" }, mapCache), cacheScan, cacheCheck);
   const mapVector = checkbox("Render offline vector basemap", settings.map_vector !== false);
   const mapAutoPack = checkbox("Cache viewed map areas automatically while online", settings.map_auto_pack !== false);
+  const mapAutoResume = checkbox("Resume interrupted offline packs on startup", settings.map_auto_resume === true);
   const mapSpace = checkbox("Starfield space background in the 3D globe", settings.map_space_background !== false);
   const mapLabels = checkbox("Place/street labels over satellite imagery", settings.map_labels_overlay !== false);
   const cacheSummary = h("div", { class: "col gap-4" });
@@ -557,6 +558,7 @@ export async function render(root) {
       h("div", { class: "tiny muted", text: "Download progress, per-tile logs and cancel controls are in the Map → Downloads panel." }),
       mapVector,
       mapAutoPack,
+      mapAutoResume,
       mapSpace,
       mapLabels,
       h("div", { class: "settings-subhead", text: "Layers" }),
@@ -1048,6 +1050,7 @@ export async function render(root) {
       carto_api_key: cartoApiKey.value.trim(),
       map_vector: mapVector.querySelector("input").checked,
       map_auto_pack: mapAutoPack.querySelector("input").checked,
+      map_auto_resume: mapAutoResume.querySelector("input").checked,
       map_space_background: mapSpace.querySelector("input").checked,
       map_labels_overlay: mapLabels.querySelector("input").checked,
       map_cache_path: nextCache,
@@ -2365,9 +2368,11 @@ export async function render(root) {
       cacheSummary.replaceChildren();
       const free = st.free_gb != null ? `${st.free_gb} GB free` : "free space unknown";
       const cachePath = String(st.path || "");
+      const overheadPct = Number(st.overhead_pct) || 0;
+      const overheadText = overheadPct >= 10 ? ` · ${overheadPct.toFixed(0)}% fs overhead` : "";
       const pathRow = h("div", { class: "row gap-6 wrap" },
         h("div", { class: "tiny muted wrap-any grow", text:
-          `${Number(st.tile_count || 0).toLocaleString()} tiles · ${cacheSizeLabel(st.total_mb, st.disk_mb)} · ${free} · ${cachePath || "unknown path"}` }));
+          `${Number(st.tile_count || 0).toLocaleString()} tiles · ${cacheSizeLabel(st.total_mb, st.disk_mb)} · ${free}${overheadText} · ${cachePath || "unknown path"}` }));
       if (cachePath) {
         pathRow.appendChild(btn("COPY PATH", { size: "sm", tone: "ghost", icon: "copy",
           onClick: () => copyText(cachePath) }));
@@ -2405,6 +2410,20 @@ export async function render(root) {
           clear));
       }
       cacheSummary.appendChild(list);
+      const zooms = Array.isArray(st.zoom_breakdown) ? st.zoom_breakdown : [];
+      if (zooms.length) {
+        const zoomRows = zooms.map((z) => h("div", { class: "row gap-8 tiny" },
+          h("span", { class: "muted", text: `z${z.z}` }),
+          h("span", { class: "grow", text: `${Number(z.tile_count).toLocaleString()} tiles` }),
+          h("span", { text: fmt.bytes(z.disk_bytes || z.total_bytes) })));
+        cacheSummary.appendChild(h("details", { class: "settings-details" },
+          h("summary", {}, h("span", { text: `Storage by zoom · ${zooms.length} level(s)` })),
+          h("div", { class: "sd-body" },
+            h("div", { class: "col gap-4" }, ...zoomRows),
+            overheadPct >= 10 ? h("div", { class: "tiny muted mt-8", text:
+              `Filesystem overhead: ${overheadPct.toFixed(1)}% (${fmt.bytes(st.overhead_bytes)}). ` +
+              "Tiny files waste cluster space — a filesystem with small clusters, or an MBTiles pack, reclaims it without deleting tiles." }) : null)));
+      }
     } catch (err) {
       cacheSummary.replaceChildren(h("div", { class: "tiny danger-text", text: err.message || "Could not read tile cache" }));
     }

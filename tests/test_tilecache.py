@@ -856,3 +856,66 @@ def test_estimate_uses_source_specific_tile_sizes():
     assert topo["est_bytes"] > dark["est_bytes"] * 4
     assert topo["est_mb"] == round(topo["est_bytes"] / (1024 * 1024), 1)
     assert topo["sources"]["opentopomap"]["est_kb"] == tilecache.ESTIMATED_TILE_KB["opentopomap"]
+
+
+def test_download_job_pauses_when_the_cache_is_unavailable(tmp_path, monkeypatch):
+    from darksec import config, tilecache
+
+    monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
+    monkeypatch.setattr(tilecache, "tiles_in_bbox", lambda *a, **k: [
+        {"z": 10, "x": 1, "y": 1, "cached": False}])
+    monkeypatch.setattr(tilecache, "JOB_PAUSE_POLL", 0.02)
+    state = {"blocked": True, "calls": 0}
+
+    def fetch(*_a, **_k):
+        state["calls"] += 1
+        if state["blocked"]:
+            raise tilecache.TileCacheUnavailable("read-only", full=False)
+        return b"\x00" * 200
+
+    monkeypatch.setattr(tilecache, "fetch_tile", fetch)
+    monkeypatch.setattr(tilecache, "_cache_blocked",
+                        lambda: ("cache", "simulated") if state["blocked"] else (None, None))
+    job = tilecache.start_download(39.0, -99.0, 40.0, -98.0, 10, 10, "esri_imagery")
+    try:
+        deadline = time.time() + 3
+        st = tilecache.job_status(job["id"])
+        while time.time() < deadline and st.get("pause_kind") != "cache":
+            time.sleep(0.01)
+            st = tilecache.job_status(job["id"])
+        assert st["pause_kind"] == "cache"
+        assert st["state"] == "running"
+        assert st["failed"] == 0        # cache failures are not tile failures
+        assert st["completed"] == 0     # cursor stays on the unwritable tile
+        calls = state["calls"]
+        time.sleep(0.15)
+        assert state["calls"] == calls  # held, not retrying in a tight loop
+
+        state["blocked"] = False
+        st = _wait_job(job["id"])
+        assert st["state"] == "done"
+        assert st["downloaded"] == 1
+        assert st["cache_hold"] is False
+    finally:
+        tilecache.cancel_download(job["id"])
+
+
+def test_cache_stats_reports_zoom_breakdown_and_overhead(tmp_path, monkeypatch):
+    from darksec import config, tilecache
+
+    monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
+    tilecache._invalidate_stats()
+    for z in (5, 12):
+        p = tilecache.tile_path(z, 1, 1, "esri_imagery")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(JPEG)
+
+    stats = tilecache.cache_stats()
+    zs = {z["z"]: z for z in stats["zoom_breakdown"]}
+    assert set(zs) == {5, 12}
+    assert zs[5]["tile_count"] == 1 and zs[12]["tile_count"] == 1
+    assert stats["overhead_bytes"] >= 0
+    assert stats["overhead_pct"] >= 0
+    src = next(s for s in stats["sources"] if s["source"] == "esri_imagery")
+    assert {z["z"] for z in src["zooms"]} == {5, 12}
+    tilecache._invalidate_stats()

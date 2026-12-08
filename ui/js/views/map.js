@@ -1121,11 +1121,15 @@ export async function render(root, params = {}) {
         const sourceName = sourceMeta[job.source]?.name || job.source;
         const title = `${job.label === "auto" ? "Auto-cache" : "Offline pack"} · ${sourceName}`;
         const attempt = Number(job.attempts) > 1 ? ` · attempt ${Number(job.attempts)}` : "";
+        const bytesNow = Number(job.bytes_added) || 0;
+        const bytesTotal = Number(job.est_bytes) || 0;
+        const bytesText = bytesNow
+          ? ` · ${fmt.bytes(bytesNow)}${bytesTotal > bytesNow ? ` / ${fmt.bytes(bytesTotal)}` : ""}`
+          : "";
         const meta = `${pct}% · z${job.zoom_range?.[0]}–${job.zoom_range?.[1]} · ` +
           `${done}/${total || "?"} · ${job.downloaded || 0} new · ` +
           `${job.already_cached || 0} cached · ${job.failed || 0} failed` +
-          `${Number(job.bytes_added) ? ` · ${fmt.bytes(Number(job.bytes_added))}` : ""}` +
-          `${speedText}${etaText}${elapsedText}`;
+          `${bytesText}${speedText}${etaText}${elapsedText}`;
         const jobEl = h("div", { class: "col gap-4", style: { borderTop: "1px solid var(--line)", paddingTop: "8px" } },
           h("div", { class: "row gap-6 wrap" },
             h("div", { class: "grow" },

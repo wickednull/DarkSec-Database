@@ -464,6 +464,70 @@ export async function render(root, params = {}) {
       btn("FIT DATA", { size:"sm", tone:"ghost", onClick: fitData }))
   ) }));
   side.appendChild(panel({ title:"Situational Summary", icon:"globe", body: statsBox }));
+
+  const glDownloads = h("div", { class: "col gap-6" },
+    h("div", { class: "tiny muted", text: "No downloads yet." }));
+  side.appendChild(panel({
+    title: "Downloads", icon: "download", body: glDownloads,
+    tools: [btn("MANAGE", { size: "sm", tone: "ghost",
+      onClick: () => { location.hash = "#/map"; } })],
+  }));
+
+  let glJobsTimer = null;
+  async function loadGlJobs() {
+    if (disposed || document.hidden) return;
+    let out;
+    try { out = await api.get("/api/map/cache/jobs"); } catch { return; }
+    const jobs = (out.jobs || []).filter((job) => job.label !== "auto").slice(0, 4);
+    glDownloads.replaceChildren();
+    if (!jobs.length) {
+      glDownloads.appendChild(h("div", { class: "tiny muted", text: "No active or recent downloads." }));
+      return;
+    }
+    for (const job of jobs) {
+      const total = Number(job.total) || 0;
+      const done = Number(job.completed) || 0;
+      const pct = total ? (done >= total ? 100 : Math.min(99, Math.floor((done / total) * 100)))
+        : (job.state === "running" ? 0 : 100);
+      const tone = job.state === "done" ? "green" : job.state === "running" ? "cyan"
+        : job.state === "paused" || job.state === "cancelled" ? "amber" : "red";
+      const note = job.state === "blocked" ? job.blocked
+        : job.state === "error" ? job.error : job.pause_reason || "";
+      const actions = h("div", { class: "row gap-6" });
+      if (job.state === "running") {
+        actions.appendChild(btn("CANCEL", { size: "sm", tone: "danger",
+          onClick: () => glJobAction(job, "cancel") }));
+      } else if (job.state === "paused") {
+        actions.appendChild(btn("RESUME", { size: "sm", tone: "primary",
+          onClick: () => glJobAction(job, "resume") }));
+      } else if (job.state !== "done") {
+        actions.appendChild(btn("RETRY", { size: "sm", tone: "primary",
+          onClick: () => glJobAction(job, "retry") }));
+      }
+      glDownloads.appendChild(h("div", { class: "col gap-4",
+        style: { borderTop: "1px solid var(--line)", paddingTop: "6px" } },
+        h("div", { class: "row gap-6 wrap" },
+          h("div", { class: "grow" },
+            h("div", { class: "tiny", text: `Offline pack · ${job.source || ""}` }),
+            h("div", { class: "tiny muted wrap-any", text:
+              `${pct}% · ${done}/${total || "?"} · ${Number(job.downloaded) || 0} new` +
+              `${Number(job.bytes_added) ? ` · ${fmt.bytes(Number(job.bytes_added))}` : ""}` })),
+          badge(String(job.state || "done").toUpperCase(), tone)),
+        h("div", { class: "progress-track" },
+          h("div", { class: "bar", style: { width: `${pct}%` } })),
+        note ? h("div", { class: "tiny",
+          style: { color: tone === "red" ? "var(--red)" : "var(--amber)" }, text: note }) : null,
+        actions));
+    }
+  }
+  async function glJobAction(job, action) {
+    try {
+      await api.post(`/api/map/cache/job/${encodeURIComponent(job.id)}/${action}`);
+      await loadGlJobs();
+    } catch (err) { toast(err.message || `Could not ${action} download`, "error"); }
+  }
+  loadGlJobs();
+  glJobsTimer = setInterval(loadGlJobs, 2500);
   const glLegend = h("div", { class: "map-legend" });
   const legendItem = (label, color, shape = "dot") => {
     const sw = h("i", { style: { background: color } });
@@ -1363,6 +1427,6 @@ export async function render(root, params = {}) {
     disposed = true;
     glFullscreen.destroy();
     document.removeEventListener("keydown", onFsKey);
-    try { clearInterval(daynightTimer); clearInterval(glLiveTimer); clearInterval(liveTimer); clearInterval(freshTimer); clearInterval(movingTimer); clearInterval(movingPollTimer); clearInterval(glRepaintTimer); clearTimeout(alprFetchTimer); glResize?.disconnect(); popup?.remove(); map?.remove(); } catch {}
+    try { clearInterval(daynightTimer); clearInterval(glLiveTimer); clearInterval(liveTimer); clearInterval(freshTimer); clearInterval(movingTimer); clearInterval(movingPollTimer); clearInterval(glRepaintTimer); clearInterval(glJobsTimer); clearTimeout(alprFetchTimer); glResize?.disconnect(); popup?.remove(); map?.remove(); } catch {}
   };
 }

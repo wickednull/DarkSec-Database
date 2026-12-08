@@ -207,7 +207,7 @@ Aircraft and satellites move continuously between data updates. The client dead-
 
 **Tile cache location** in Settings → Offline maps can point at a USB folder, for example `/media/<user>/<drive>/DarkSec-Tiles`. Press **FIND USB** to list mounted writable folders, **CHECK** to verify free space and permissions, then **SAVE MAP**. Switching folders asks whether to copy existing tiles; the copy runs in the background and the old cache is left in place until you delete it.
 
-The same panel includes cache maintenance: total/per-source tile counts, free space, **Verify & repair**, per-source or **Clear all tiles**, **COPY PATH**/**OPEN FOLDER** for the active cache, a shortcut to **Download offline pack**, and **Transfer to USB**.
+The same panel includes cache maintenance: total/per-source tile counts, free space, **Verify & repair**, per-source or **Clear all tiles**, **COPY PATH**/**OPEN FOLDER** for the active cache, a shortcut to **Download offline pack**, and **Transfer to USB**. A **Storage by zoom** breakdown shows which zoom levels own the bytes and flags filesystem overhead from small files; **Resume interrupted offline packs on startup** continues a pack after a restart.
 
 Nothing expires cached tiles automatically, and the tile downloader never deletes valid tiles. As a last resort only, `POST /api/map/cache/prune` with `{"zoom": N, "source": "<id>"}` removes cached files above zoom N for one source while keeping the regional zooms; it is deliberately not exposed as a button.
 

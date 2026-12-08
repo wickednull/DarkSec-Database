@@ -191,6 +191,7 @@ def default_settings() -> dict:
         "dem_enabled": True,
         "map_vector": True,
         "map_auto_pack": True,
+        "map_auto_resume": False,
         "map_space_background": True,
         "map_labels_overlay": True,
         "map_cache_path": "",

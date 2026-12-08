@@ -161,6 +161,10 @@ function showBootError(err) {
   const box = h("div", { class: "boot-error" });
   box.appendChild(h("div", { class: "boot-mark", text: "DS" }));
   box.appendChild(h("div", { class: "boot-text", text: "DARKSEC NIGHTWATCH" }));
+  box.appendChild(h("div", { class: "boot-motto" },
+    "Preserving the code of humanity",
+    h("br"),
+    h("span", { text: "before the system wipes it clean." })));
   const msg = err.status === 401
     ? "AUTHENTICATION REQUIRED — launch the console from the DarkSec application so a local session token is issued."
     : (err.message || "The local field console failed to start.");

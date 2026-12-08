@@ -1672,3 +1672,12 @@ def test_settings_normalises_legacy_tile_source(client):
     r = client.put("/api/settings", json={"tile_source": "local"})
     assert r.status_code == 200
     assert r.json()["tile_source"] == "esri_imagery"
+
+
+def test_map_auto_resume_setting_round_trips(client):
+    try:
+        r = client.put("/api/settings", json={"map_auto_resume": True})
+        assert r.status_code == 200
+        assert r.json()["map_auto_resume"] is True
+    finally:
+        client.put("/api/settings", json={"map_auto_resume": False})
