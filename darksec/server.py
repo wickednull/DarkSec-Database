@@ -2745,6 +2745,57 @@ def _clean_personalities(value: Any) -> list[dict]:
     return out
 
 
+_phone_fix_audit = {"at": 0.0, "lat": 0.0, "lon": 0.0}
+
+
+def _store_phone_fix(d: Database, fix: dict) -> bool:
+    """Save a phone GPS fix as the active position (auto-accept).
+
+    Shared by the bridge callback and the manual /api/phone-gps/accept route.
+    Returns False when OPSEC blocks the write or the fix is malformed.
+    """
+    if bool(d.get_setting("opsec_mode", False)):
+        return False
+    try:
+        lat = float(fix["lat"])
+        lon = float(fix["lon"])
+        accuracy = float(fix.get("accuracy_m") or 0.0)
+    except (KeyError, TypeError, ValueError):
+        return False
+    fix_at = str(fix.get("timestamp") or utcnow())
+    received_at = str(fix.get("received_at") or utcnow())
+    old_settings = d.all_settings()
+    patch = {
+        "lat": lat,
+        "lon": lon,
+        "position_source": "phone",
+        "position_updated_at": received_at,
+        "position_fix_at": fix_at,
+        "position_accuracy_m": accuracy,
+        "position_mode": 3,
+    }
+    with d.transaction() as conn:
+        for key, value in patch.items():
+            conn.execute(
+                "INSERT INTO settings(key,value) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, json.dumps(value)),
+            )
+    try:
+        old_sig = (round(float(old_settings.get("lat")), 4),
+                   round(float(old_settings.get("lon")), 4))
+        if old_sig != (round(lat, 4), round(lon, 4)):
+            autosync.engine.position_changed()
+    except (TypeError, ValueError):
+        pass
+    now = time.monotonic()
+    moved = abs(lat - _phone_fix_audit["lat"]) + abs(lon - _phone_fix_audit["lon"])
+    if now - _phone_fix_audit["at"] > 60 or moved > 0.001:
+        _phone_fix_audit.update({"at": now, "lat": lat, "lon": lon})
+        d.audit("PHONE_GPS_AUTO", f"fix accepted; estimated accuracy={accuracy:.1f}m")
+    return True
+
+
 def create_app(port: int = 0, token: str | None = None, open_browser: bool = False,
                handshake: bool = False, no_index: bool = False,
                lan: bool = False, lan_ip: str | None = None,
@@ -2793,6 +2844,9 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         app.state.db = db
         app.state.vault = Vault(db)
         app.state.started = utcnow()
+        # Every fresh phone fix becomes the operator position automatically,
+        # even when no settings page is open.
+        phonegps.pairing.set_fix_callback(lambda fix: _store_phone_fix(db, fix))
         from .lan import LanManager
         if getattr(app.state, "lan_manager", None) is None:
             app.state.lan_manager = LanManager()
@@ -2854,6 +2908,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 except Exception:
                     pass
             phonegps.pairing.stop()
+            phonegps.pairing.set_fix_callback(None)
             if getattr(app.state, "lan_manager", None):
                 app.state.lan_manager.stop()
             autosync.engine.stop()
@@ -6346,33 +6401,8 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             fix = phonegps.pairing.accepted_fix()
         except phonegps.PhoneGpsError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-        fix_at = fix.get("timestamp") or utcnow()
-        received_at = fix.get("received_at") or utcnow()
-        old_settings = d.all_settings()
-        position_patch = {
-            "lat": float(fix["lat"]),
-            "lon": float(fix["lon"]),
-            "position_source": "phone",
-            "position_updated_at": received_at,
-            "position_fix_at": fix_at,
-            "position_accuracy_m": float(fix["accuracy_m"]),
-            "position_mode": 3,
-        }
-        with d.transaction() as conn:
-            for key, value in position_patch.items():
-                conn.execute(
-                    "INSERT INTO settings(key,value) VALUES(?,?) "
-                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (key, json.dumps(value)),
-                )
-        try:
-            old_sig = (round(float(old_settings.get("lat")), 4), round(float(old_settings.get("lon")), 4))
-            new_sig = (round(float(position_patch["lat"]), 4), round(float(position_patch["lon"]), 4))
-            if old_sig != new_sig:
-                autosync.engine.position_changed()
-        except (TypeError, ValueError):
-            pass
-        d.audit("PHONE_GPS_ACCEPT", f"phone GPS fix accepted; estimated accuracy={float(fix['accuracy_m']):.1f}m; listener kept open")
+        _store_phone_fix(d, fix)
+        d.audit("PHONE_GPS_ACCEPT", f"phone GPS fix re-applied; estimated accuracy={float(fix['accuracy_m']):.1f}m; listener kept open")
         return {k: fix.get(k) for k in ("lat", "lon", "accuracy_m", "timestamp", "received_at")} | {"saved": True, "listener_open": True}
 
     @app.post("/api/phone-gps/stop")

@@ -30,7 +30,6 @@ export async function render(root) {
   let bundlePoll = null;
   let lastBundlePhase = "";
   let phonePollTimer = null;
-  let autoAcceptedReceivedAt = null;
   let libStats = status.library || {};
 
   root.replaceChildren();
@@ -289,7 +288,7 @@ export async function render(root) {
   const phoneUrl = h("div", { class: "small mono wrap-text" });
   const phoneStartButton = btn("START PHONE GPS", { icon: "satellite", tone: "primary", onClick: startPhoneGps });
   const phoneStopButton = btn("STOP SESSION", { icon: "close", tone: "ghost", onClick: stopPhoneGps, disabled: true });
-  const phoneAcceptButton = btn("ACCEPT FIX AS POSITION", { icon: "check", tone: "primary", onClick: acceptPhoneGps, disabled: true });
+  const phoneAcceptButton = btn("RE-APPLY LATEST FIX", { icon: "check", tone: "primary", onClick: acceptPhoneGps, disabled: true });
   const phoneGpsPanel = panel({
     title: "Phone GPS · Browser", icon: "satellite",
     sub: "Temporary HTTPS on one selected local interface · no cloud relay",
@@ -297,7 +296,7 @@ export async function render(root) {
       h("div", { class: "settings-subhead", text: "Link" }),
       field("Computer interface", phoneInterface, "Connect the phone and computer to the same trusted Wi-Fi or phone hotspot."),
       settingsDetails("How phone GPS works · privacy and limits",
-        h("p", { class: "settings-note-text", text: "The phone uses its normal browser—no external app. This creates a separate HTTPS listener bound only to the selected local IP; the main API remains loopback-only. Keep the phone page open — the session stays connected while active (not a fixed 5-minute cutoff), and you can switch DarkSec tabs without stopping it. Use a trusted AP that allows device-to-device traffic; some phone hotspots isolate clients. iOS/Android may show a self-signed-certificate warning: continue only if you started this session, the URL IP matches this interface, and you are on your private network. The phone must grant location permission. OPSEC mode or STOP ends the listener. Accepting a fresh fix updates the map, navigation, almanac, weather/intel references and the status-bar GPS source/age; accepting saves the fix but keeps the listener open for newer fixes until you stop it." })),
+        h("p", { class: "settings-note-text", text: "The phone uses its normal browser—no external app. This creates a separate HTTPS listener bound only to the selected local IP; the main API remains loopback-only. Keep the phone page open — the session stays connected and fixes keep saving automatically while you work in other DarkSec tabs (not a fixed 5-minute cutoff). Use a trusted AP that allows device-to-device traffic; some phone hotspots isolate clients. iOS/Android may show a self-signed-certificate warning: continue only if you started this session, the URL IP matches this interface, and you are on your private network. The phone must grant location permission. OPSEC mode or STOP ends the listener. Fresh fixes are saved automatically as your position (while OPSEC is off) and update navigation, the almanac, weather/intel references and the status-bar GPS source/age. The listener stays open for newer fixes until you stop it; RE-APPLY is only needed if an automatic save was missed." })),
       h("div", { class: "settings-actions" }, phoneStartButton, phoneStopButton, phoneAcceptButton),
       phoneQrWrap, phoneUrl, phoneState, phoneFix),
   });
@@ -1708,7 +1707,7 @@ export async function render(root) {
       phoneState.className = `callout ${tone} small`;
       phoneState.textContent = status.error
         || (status.state === "receiving"
-          ? "Phone browser is sending location updates. Review the fix; it is not yet saved."
+          ? "Phone browser is sending location updates. Each fresh fix is saved automatically as your position."
           : status.state === "expired" ? "Phone GPS session expired. Start a new session."
             : "Waiting for the phone browser to open the QR page and start GPS sharing." );
       const fix = status.latest_fix;
@@ -1719,14 +1718,11 @@ export async function render(root) {
           ["FIX TIME", fmt.date(fix.timestamp)],
           ["RECEIVED", `${fmt.ago(fix.received_at)} · ${fix.age_seconds}s old`],
           ["ALTITUDE", fix.alt_m != null ? `${fmt.num(fix.alt_m, 1)} m (not applied)` : "not reported"],
+          ["AUTO-SAVED", fix.accepted
+            ? `yes${fix.accepted_at ? ` · ${fmt.ago(fix.accepted_at)}` : ""}`
+            : "pending (OPSEC or write error)"],
         ]));
         phoneAcceptButton.disabled = Number(fix.age_seconds) > 30;
-        // Auto-accept when LAN/mobile access is enabled.
-        const lanEnabled = !!(store.settings?.lan_access_enabled || lanInput?.checked);
-        if (lanEnabled && Number(fix.age_seconds) <= 30 && fix.received_at && fix.received_at !== autoAcceptedReceivedAt) {
-          autoAcceptedReceivedAt = fix.received_at;
-          acceptPhoneGps().catch(() => {});
-        }
       } else {
         phoneFix.textContent = "No phone fix received.";
         phoneAcceptButton.disabled = true;

@@ -55,6 +55,8 @@ let statusTimer = null;
 let syncTimer = null;
 let tileJobsTimer = null;
 let tileJobStates = null;
+let phoneWatchTimer = null;
+let phoneLastFixAt = "";
 let syncLastSuccess = null;
 let paletteOpen = false;
 let palettePreviousFocus = null;
@@ -113,6 +115,12 @@ async function boot() {
     if (!document.hidden) pollTileJobs();
   }, 8_000);
   pollTileJobs();
+  // Phone GPS auto-accepts on the backend; this keeps the visible position and
+  // status bar current while the operator works in any other view.
+  phoneWatchTimer = setInterval(() => {
+    if (!document.hidden) pollPhoneGps();
+  }, 4_000);
+  pollPhoneGps();
   statusTimer = setInterval(async () => {
     if (document.hidden) return;
     try {
@@ -772,6 +780,24 @@ async function pollTileJobs() {
     const keep = new Set(jobs.map((job) => job.id));
     for (const id of tileJobStates.keys()) if (!keep.has(id)) tileJobStates.delete(id);
   }
+}
+
+async function pollPhoneGps() {
+  if (store.state.opsec || store.settings?.opsec_mode) return;
+  let status;
+  try {
+    status = await api.get("/api/phone-gps/status");
+  } catch { return; }
+  if (!status || !["waiting", "receiving", "starting"].includes(status.state)) return;
+  const fix = status.latest_fix;
+  if (!fix || !fix.accepted || !fix.received_at || fix.received_at === phoneLastFixAt) return;
+  phoneLastFixAt = fix.received_at;
+  try {
+    const next = await store.loadStatus();
+    lastStatus = next;
+    updateStatusUI(next);
+    updateBadges(next);
+  } catch { /* the 15 s status poll will catch up */ }
 }
 
 async function refreshFeeds() {

@@ -95,6 +95,8 @@ class PhoneGpsBridge:
         self._last_receive = 0.0
         self._state = "idle"
         self._error: str | None = None
+        # App-level callback: saves each fresh fix as the operator position.
+        self._fix_callback = None
 
     def start(self, bind_ip: str) -> dict:
         available = {row["ip"] for row in local_ipv4_interfaces()}
@@ -315,6 +317,11 @@ class PhoneGpsBridge:
         session["expires_at"] = datetime.fromtimestamp(expires_epoch, timezone.utc).isoformat(timespec="seconds")
         self._schedule_expiry_locked(expires_epoch - now)
 
+    def set_fix_callback(self, callback) -> None:
+        """Register or clear the app-level auto-accept handler."""
+        with self._lock:
+            self._fix_callback = callback
+
     def touch(self) -> None:
         with self._lock:
             self._touch_locked()
@@ -363,7 +370,20 @@ class PhoneGpsBridge:
             self._state = "receiving"
             self._error = None
             self._touch_locked()
-            return fix
+            callback = self._fix_callback
+        # Save outside the lock so a database write cannot stall /status.
+        accepted = False
+        if callback is not None:
+            try:
+                accepted = bool(callback(dict(fix)))
+            except Exception:
+                accepted = False
+        with self._lock:
+            if self._latest_fix is fix:
+                fix["accepted"] = accepted
+                if accepted:
+                    fix["accepted_at"] = utcnow()
+        return fix
 
     def status(self) -> dict:
         with self._lock:

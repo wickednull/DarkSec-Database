@@ -1711,3 +1711,34 @@ def test_assistant_install_reports_the_manual_command(client, monkeypatch):
     r = client.post("/api/assistant/install")
     assert r.status_code == 409
     assert "echo install-ollama" in r.json()["detail"]
+
+
+def test_phone_fix_auto_accept_updates_position(tmp_path):
+    from darksec import server
+    from darksec.db import Database
+
+    db = Database(str(tmp_path / "phone-gps.db"))
+    try:
+        db.set_setting("lat", 1.0)
+        db.set_setting("lon", 2.0)
+        server._phone_fix_audit.update({"at": 0.0, "lat": 0.0, "lon": 0.0})
+        fix = {
+            "lat": 39.7392, "lon": -104.9903, "accuracy_m": 12.5,
+            "timestamp": "2026-12-07T18:00:00+00:00",
+            "received_at": "2026-12-07T18:00:01+00:00",
+        }
+        assert server._store_phone_fix(db, fix) is True
+        settings = db.all_settings()
+        assert abs(settings["lat"] - 39.7392) < 1e-9
+        assert abs(settings["lon"] + 104.9903) < 1e-9
+        assert settings["position_source"] == "phone"
+        assert abs(settings["position_accuracy_m"] - 12.5) < 1e-9
+        assert settings["position_mode"] == 3
+        assert settings["position_fix_at"] == fix["timestamp"]
+        assert db.one("SELECT count(*) c FROM audit WHERE action='PHONE_GPS_AUTO'")["c"] == 1
+
+        db.set_setting("opsec_mode", True)
+        assert server._store_phone_fix(db, fix) is False
+        assert abs(db.all_settings()["lat"] - 39.7392) < 1e-9
+    finally:
+        db.close()
