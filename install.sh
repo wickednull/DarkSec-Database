@@ -4,10 +4,11 @@
 # Supported: Debian/Ubuntu (apt), Fedora (dnf), Arch (pacman), openSUSE
 # (zypper), Alpine (apk) and macOS (Homebrew). Run from the repository root:
 #
-#   ./install.sh                 core app + document/OCR tools
+#   ./install.sh                 core app + document/OCR tools + Piper TTS
 #   ./install.sh --with-sdr      also install optional radio/GPS tools
 #   ./install.sh --no-venv       use the system Python instead of .venv
 #   ./install.sh --no-system     skip system packages (tools already installed)
+#   ./install.sh --no-piper      skip the optional Piper neural TTS setup
 #
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -15,11 +16,14 @@ cd "$(dirname "$0")"
 WITH_SDR=0
 MAKE_VENV=1
 SKIP_SYSTEM=0
+WITH_PIPER=1
+[ "${PIPER_SKIP:-0}" = "1" ] && WITH_PIPER=0
 for arg in "$@"; do
   case "$arg" in
     --with-sdr) WITH_SDR=1 ;;
     --no-venv) MAKE_VENV=0 ;;
     --no-system) SKIP_SYSTEM=1 ;;
+    --no-piper) WITH_PIPER=0 ;;
     -h|--help)
       awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"
       exit 0
@@ -117,6 +121,88 @@ install_group() {
   if [ "${#failed[@]}" -gt 0 ]; then
     echo "  Note: could not install: ${failed[*]}"
   fi
+}
+
+fetch_url() {
+  local url="$1" out="$2"
+  mkdir -p "$(dirname "$out")"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fL --retry 2 --connect-timeout 15 -o "$out" "$url" >>"$INSTALL_LOG" 2>&1
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$out" "$url" >>"$INSTALL_LOG" 2>&1
+  else
+    "$PYTHON" - "$url" "$out" >>"$INSTALL_LOG" 2>&1 <<'PY'
+import sys, urllib.request
+urllib.request.urlretrieve(sys.argv[1], sys.argv[2])
+PY
+  fi
+}
+
+install_piper() {
+  local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  local bin_home="${XDG_BIN_HOME:-$HOME/.local/bin}"
+  local root="$data_home/piper"
+  local voice="${PIPER_VOICE:-en_US-lessac-medium}"
+  local base="${PIPER_VOICE_BASE:-https://huggingface.co/rhasspy/piper-voices/resolve/main}"
+  local locale rest quality name lang url
+  echo
+  echo "Setting up optional Piper neural TTS (voice: $voice)"
+  mkdir -p "$root/voices" "$bin_home" 2>/dev/null || true
+
+  # Keep Piper in its own venv; it pulls onnxruntime and should not be mixed
+  # into the app's requirements. --system-site-packages lets an existing
+  # onnxruntime be reused where a wheel is unavailable.
+  if [ ! -x "$root/venv/bin/python" ]; then
+    echo "  Creating isolated Piper environment…"
+    if ! "$PYTHON" -m venv --system-site-packages "$root/venv" >>"$INSTALL_LOG" 2>&1; then
+      echo "  Piper: could not create a venv (see $INSTALL_LOG). espeak-ng remains available." >&2
+      return 1
+    fi
+  fi
+  local ppy="$root/venv/bin/python"
+  if [ ! -x "$root/venv/bin/piper" ] && [ ! -x "$root/venv/bin/piper.exe" ]; then
+    echo "  Installing piper-tts (downloads onnxruntime; this can take a minute)…"
+    if ! "$ppy" -m pip install --no-cache-dir --upgrade pip >>"$INSTALL_LOG" 2>&1 \
+       || ! "$ppy" -m pip install --no-cache-dir piper-tts >>"$INSTALL_LOG" 2>&1; then
+      echo "  Piper: pip install failed (see $INSTALL_LOG). espeak-ng remains available." >&2
+      return 1
+    fi
+  fi
+  # Expose a stable piper command the app checks explicitly.
+  if [ -x "$root/venv/bin/piper" ]; then
+    ln -sf "$root/venv/bin/piper" "$bin_home/piper" 2>/dev/null || true
+  elif [ ! -x "$bin_home/piper" ]; then
+    cat > "$bin_home/piper" <<EOF
+#!/usr/bin/env bash
+exec "$ppy" -m piper "\$@"
+EOF
+    chmod +x "$bin_home/piper" 2>/dev/null || true
+  fi
+
+  # en_US-lessac-medium -> en/en_US/lessac/medium/en_US-lessac-medium.onnx
+  locale="${voice%%-*}"
+  rest="${voice#*-}"
+  quality="${rest##*-}"
+  name="${rest%-*}"
+  lang="${locale%%_*}"
+  url="$base/$lang/$locale/$name/$quality/$voice"
+  for ext in .onnx .onnx.json; do
+    local target="$root/voices/$voice$ext"
+    if [ -s "$target" ] && { [ "$ext" = ".onnx.json" ] || [ "$(wc -c <"$target" 2>/dev/null || echo 0)" -gt 1000000 ]; }; then
+      echo "  Voice file present: $(basename "$target")"
+      continue
+    fi
+    echo "  Downloading $(basename "$target")…"
+    if ! fetch_url "$url$ext" "$target.tmp"; then
+      rm -f "$target.tmp"
+      echo "  Piper: voice download failed (offline?). Install a voice manually; espeak-ng remains available." >&2
+      return 1
+    fi
+    mv "$target.tmp" "$target"
+  done
+  echo "  Piper ready: $bin_home/piper"
+  echo "  Voice:      $root/voices/$voice.onnx"
+  echo "  (Set PIPER_VOICE=other-voice to install a different voice.)"
 }
 
 if [ -n "$PM" ]; then
@@ -228,6 +314,13 @@ if [ -f package.json ] && command -v npm >/dev/null 2>&1; then
   else
     echo "npm install failed; the web launcher still works." >&2
   fi
+fi
+
+if [ "$WITH_PIPER" -eq 1 ]; then
+  install_piper || true
+else
+  echo
+  echo "Skipping Piper neural TTS (--no-piper). espeak-ng remains available."
 fi
 
 echo

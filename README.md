@@ -140,18 +140,21 @@ espeak-ng is formant synthesis, so it will always sound synthetic. Its **SYSTEM 
 
 **Piper (natural neural voices)** — NightWatch detects Piper automatically. **Auto** uses a browser voice when one is installed, otherwise Piper, then espeak-ng; choose **Piper neural** to force Piper even when the browser has voices.
 
+`./install.sh` now sets Piper up automatically: it creates an isolated environment in `~/.local/share/piper/venv`, links `~/.local/bin/piper`, and downloads the default **en_US-lessac-medium** voice into `~/.local/share/piper/voices`. If that download is unavailable (offline install), espeak-ng remains the fallback and the Voice panel shows the hint. Use `./install.sh --no-piper` to skip it, or set `PIPER_VOICE=en_GB-alba-medium` (any voice name) for a different default. The 60 MB voice download can take a while on slow links.
+
+If you skipped or want more voices:
+
 ```bash
 # Recommended on a Pi: the prebuilt piper binary (OHF-Voice/piper1-gpl releases)
 # or, where wheels are available:
 pip install piper-tts
 
-# Put a voice pair here:
 mkdir -p ~/.local/share/piper/voices
-# download en_US-lessac-medium.onnx and en_US-lessac-medium.onnx.json from
+# download a voice pair (e.g. en_US-lessac-medium.onnx and .onnx.json) from
 # huggingface.co/rhasspy/piper-voices into that folder
 ```
 
-Other locations: `fielddata/piper`, `fielddata/tts/piper`, `/usr/share/piper/voices`, or any directory in `PIPER_VOICES`; `PIPER_MODEL` can point directly at a single `.onnx`. Choose **PIPER VOICE** in the Voice panel, or set **SPEECH ENGINE** to *Piper neural*. Low/medium quality models are the best fit for a CM4; high models are slower. Voice models have their own licenses — check before redistribution. Nothing is sent off-device.
+Other locations: `fielddata/piper`, `fielddata/piper/voices`, `fielddata/tts/piper`, `/usr/share/piper/voices`, or any directory in `PIPER_VOICES`; `PIPER_MODEL` can point directly at a single `.onnx`. Choose **PIPER VOICE** in the Voice panel, or set **SPEECH ENGINE** to *Piper neural*. Low/medium quality models are the best fit for a CM4; high models are slower. Voice models have their own licenses — check before redistribution. Nothing is sent off-device.
 
 Delamain can also take a few local actions when you ask it to: save an entry to the mission log, save an encrypted vault note (vault must be unlocked), and search or OCR the indexed document library. These tools are rate-limited server-side (default 20 log entries/hour and 1000 total; 10 vault notes/hour and 200 total) so a misbehaving model can't fill the disk. You can turn them off entirely in **Settings → Assistant → Allow Delamain to save notes/logs**.
 

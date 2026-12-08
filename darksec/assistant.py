@@ -266,8 +266,12 @@ def _piper_voice_dirs() -> list[Path]:
     """Directories scanned for Piper .onnx voices."""
     dirs = [Path(p).expanduser() for p in
             os.environ.get("PIPER_VOICES", "").split(os.pathsep) if p.strip()]
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        dirs.append(Path(xdg_data).expanduser() / "piper" / "voices")
     dirs += [
         _config.DATA_DIR / "piper",
+        _config.DATA_DIR / "piper" / "voices",
         _config.DATA_DIR / "tts" / "piper",
         Path.home() / ".local/share/piper/voices",
         Path.home() / ".local/share/piper",
@@ -295,6 +299,23 @@ def _piper_command() -> list[str] | None:
         path = shutil.which(configured) or (configured if Path(configured).is_file() else "")
         if path:
             return [path]
+    # Self-contained installs created by install.sh (and a user-local binary).
+    candidates = []
+    xdg_bin = os.environ.get("XDG_BIN_HOME", "").strip()
+    if xdg_bin:
+        candidates.append(Path(xdg_bin).expanduser() / "piper")
+    candidates += [
+        _config.DATA_DIR / "piper" / "venv" / "bin" / "piper",
+        _config.DATA_DIR / "piper" / "venv" / "Scripts" / "piper.exe",
+        _config.DATA_DIR / "piper" / "piper",
+        Path.home() / ".local" / "bin" / "piper",
+    ]
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return [str(candidate)]
+        except OSError:
+            continue
     path = shutil.which("piper")
     if path:
         return [path]
@@ -463,13 +484,19 @@ def tts_status() -> dict:
                 if len(parts) < 4 or parts[1].lower() != "variant":
                     continue
                 label = parts[3]
-                vid = re.sub(r"[^A-Za-z0-9_+-]", "", label).lower()
+                # The File column (!v/f3, !v/Demonic) is the identifier
+                # espeak-ng expects; the display label is often different
+                # (Female3 -> f3, Male3 -> m3) and case matters.
+                file_token = parts[4] if len(parts) > 4 else ""
+                vid = file_token.rsplit("/", 1)[-1] if "/" in file_token else file_token
+                if not re.fullmatch(r"[A-Za-z0-9_+-]+", vid or ""):
+                    vid = re.sub(r"[^A-Za-z0-9_+-]", "", label)
                 if not vid or vid in seen:
                     continue
                 seen.add(vid)
                 variants.append({"id": vid, "name": label})
             variants.sort(key=lambda v: v["name"].lower())
-            variants = variants[:80]
+            variants = variants[:200]
         except Exception:
             variants = []
     else:

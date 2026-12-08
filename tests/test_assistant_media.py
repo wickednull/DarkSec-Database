@@ -168,7 +168,8 @@ def test_tts_status_parses_local_engine(monkeypatch):
     class Variants:
         stdout = ("Pty Language Age/Gender VoiceName File Other Languages\n"
                   " 5  variant  --/M  Adam  !v/adam\n"
-                  " 5  variant  --/F  Female3  !v/f3\n")
+                  " 5  variant  --/F  Female3  !v/f3\n"
+                  " 5  variant  --/M  Demonic  !v/Demonic\n")
 
     def run(argv, **kwargs):
         return Variants() if "--voices=variant" in argv else Proc()
@@ -180,7 +181,8 @@ def test_tts_status_parses_local_engine(monkeypatch):
     assert {"id": "en", "name": "default", "language": "en"} in out["voices"]
     assert out["voices"][0]["id"] == "en"
     assert {"id": "adam", "name": "Adam"} in out["variants"]
-    assert {"id": "female3", "name": "Female3"} in out["variants"]
+    assert {"id": "f3", "name": "Female3"} in out["variants"]
+    assert {"id": "Demonic", "name": "Demonic"} in out["variants"]
 
 
 def test_piper_voice_discovery(tmp_path, monkeypatch):

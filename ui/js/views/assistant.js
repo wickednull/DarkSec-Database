@@ -1029,25 +1029,52 @@ export async function render(root) {
     ...(piperReady ? [{ value: "piper", label: "Piper neural (local)" }] : []),
     { value: "system", label: "espeak-ng (system)" },
   ], enginePref);
+  let piperVoicePref = prefGet("darksec.assistant.piperVoice", piperVoices[0]?.id || "");
+  if (!piperVoices.some(v => v.id === piperVoicePref)) {
+    piperVoicePref = piperVoices[0]?.id || "";
+    prefSet("darksec.assistant.piperVoice", piperVoicePref);
+  }
   const piperVoiceSel = select(
     piperVoices.length
       ? piperVoices.map(v => ({ value: v.id, label: v.name || v.id }))
       : [{ value: "", label: "No Piper voices found" }],
-    prefGet("darksec.assistant.piperVoice", piperVoices[0]?.id || "")
+    piperVoicePref
   );
   piperVoiceSel.disabled = !piperReady;
   const sysVoiceSel = select([
     { value: "en", label: "English (en)" },
     ...ttsVoices.filter(v => v.id !== "en").map(v => ({ value: v.id, label: `${v.name || v.id} (${v.id})` })),
   ], prefGet("darksec.assistant.sysVoice", "en"));
+  let variantPref = prefGet("darksec.assistant.sysVariant", "");
+  if (variantPref && !ttsVariants.some(v => v.id === variantPref)) {
+    // Older builds stored display names (female3/demonic). They are invalid
+    // espeak identifiers; fall back to Default rather than silently doing so.
+    variantPref = "";
+    prefSet("darksec.assistant.sysVariant", "");
+  }
   const sysVariantSel = select([
     { value: "", label: "Default" },
     ...ttsVariants.map(v => ({ value: v.id, label: v.name || v.id })),
-  ], prefGet("darksec.assistant.sysVariant", ""));
+  ], variantPref);
+  function forceEngine(value) {
+    engineSel.value = value;
+    prefSet("darksec.assistant.ttsEngine", value);
+  }
   engineSel.addEventListener("change", () => prefSet("darksec.assistant.ttsEngine", engineSel.value || "auto"));
-  piperVoiceSel.addEventListener("change", () => prefSet("darksec.assistant.piperVoice", piperVoiceSel.value || ""));
-  sysVoiceSel.addEventListener("change", () => prefSet("darksec.assistant.sysVoice", sysVoiceSel.value || "en"));
-  sysVariantSel.addEventListener("change", () => prefSet("darksec.assistant.sysVariant", sysVariantSel.value || ""));
+  piperVoiceSel.addEventListener("change", () => {
+    prefSet("darksec.assistant.piperVoice", piperVoiceSel.value || "");
+    if (piperReady) forceEngine("piper");
+  });
+  // Selecting an espeak voice/style means the operator wants to hear it, so
+  // switch away from Auto/Piper instead of silently ignoring the change.
+  sysVoiceSel.addEventListener("change", () => {
+    prefSet("darksec.assistant.sysVoice", sysVoiceSel.value || "en");
+    forceEngine("system");
+  });
+  sysVariantSel.addEventListener("change", () => {
+    prefSet("darksec.assistant.sysVariant", sysVariantSel.value || "");
+    forceEngine("system");
+  });
   const ttsNote = piperReady
     ? h("div", { class: "tiny muted", text: `Piper neural TTS ready: ${piperVoices.length} voice(s). ${ttsStatus?.engine || "espeak"} remains as fallback.` })
     : ttsStatus?.available
@@ -1086,7 +1113,7 @@ export async function render(root) {
       field("PIPER VOICE", piperVoiceSel, "Neural offline voice. Place .onnx + .onnx.json in fielddata/piper, ~/.local/share/piper/voices, or PIPER_VOICES."),
       field("OUTPUT VOICE", voiceSel, "Browser voice. This list can be empty on minimal Chromium builds."),
       field("SYSTEM VOICE", sysVoiceSel, "Used by espeak-ng/espeak; stays on this device."),
-      field("SYSTEM STYLE", sysVariantSel, "espeak-ng styles such as Adam, Alex or f3 sound less flat than Default. Piper voices are more natural still."),
+      field("SYSTEM STYLE", sysVariantSel, "espeak-ng styles such as Adam, Alex, Female3 or Demonic. If a style falls back to Default, use English (en) or English (America) as the base. Piper voices are more natural still."),
       field("SPEECH RATE", rateSel),
       ttsNote,
       h("div", { class: "row wrap gap-6" },
