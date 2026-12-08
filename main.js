@@ -59,7 +59,7 @@ function launchBackend() {
     const tryNext = (lastError = "") => {
       if (settled) return;
       if (index >= candidates.length) {
-        fail(`Could not start the local DarkSec backend. ${lastError}`.trim());
+        fail(`Could not start the local NightWatch backend. ${lastError}`.trim());
         return;
       }
       const candidate = candidates[index++];
@@ -110,7 +110,7 @@ function launchBackend() {
                 backend = null;
                 if (!quitting && mainWindow && !mainWindow.isDestroyed()) {
                   dialog.showErrorBox("Backend stopped",
-                    `The local DarkSec service exited unexpectedly (${signal || code}). Relaunch the application.`);
+                    `The local NightWatch service exited unexpectedly (${signal || code}). Relaunch the application.`);
                 }
               });
               resolve({ port: msg.port, token: msg.token, child });
@@ -152,7 +152,7 @@ function createWindow(port, token) {
     minHeight: 640,
     show: false,
     backgroundColor: "#050806",
-    title: "DarkSec NIGHTWATCH",
+    title: "NightWatch — Field Console",
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(ROOT, "preload.js"),
@@ -197,20 +197,20 @@ function showFailure(err) {
   const message = String(err && err.message ? err.message : err || "Unknown startup failure");
   const safe = message.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
   const win = new BrowserWindow({
-    width: 760, height: 520, backgroundColor: "#050806", title: "DarkSec startup failure",
+    width: 760, height: 520, backgroundColor: "#050806", title: "NightWatch startup failure",
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
   });
   win.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(`<!doctype html>
-<meta charset="utf-8"><title>DarkSec startup failure</title>
+<meta charset="utf-8"><title>NightWatch startup failure</title>
 <style>
   body{margin:0;background:#050806;color:#c9d6c9;font:13px/1.6 ui-monospace,monospace;padding:36px}
   h1{font-size:16px;letter-spacing:.18em;color:#ff5555;margin:0 0 14px}
   pre{white-space:pre-wrap;border:1px solid #24352a;background:#0a130d;padding:14px;color:#ffb4b4}
   .hint{color:#7d8f80;margin-top:14px}
 </style>
-<h1>DARKSEC // STARTUP FAILURE</h1>
+<h1>NIGHTWATCH // STARTUP FAILURE</h1>
 <pre>${safe}</pre>
-<div class="hint">Check that Python 3.11+ is installed and the required packages are available. Run <code>./install.sh</code> from the DarkSec folder (or set DARKSEC_PYTHON to a working interpreter). The backend never leaves 127.0.0.1.</div>`));
+<div class="hint">Check that Python 3.11+ is installed and the required packages are available. Run <code>./install.sh</code> from the app folder (or set DARKSEC_PYTHON to a working interpreter). The backend never leaves 127.0.0.1.</div>`));
 }
 
 function stopBackend() {

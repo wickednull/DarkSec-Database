@@ -290,6 +290,7 @@ export async function render(root, params = {}) {
     basemap: true, labels: true,
     intelEvents: true, intelConflict: true, intelAircraft: true, intelSats: true, intelMaritime: true, intelCables: true, intelCctv: true, intelDayNight: true,
     clusterDense: true, cctvShowAlpr: true, satsOverheadOnly: false,
+    coverage: false,
   };
   let tileRevision = mbtilesInfo.revision || "";
   let cacheGeneration = Number(layers.cacheGeneration) || 0;
@@ -303,6 +304,11 @@ export async function render(root, params = {}) {
   let measurePoints = [];
   let drag = null;
   let moved = false;
+  let followLive = false;
+  try { followLive = localStorage.getItem("darksec.map.follow") === "1"; } catch {}
+  const pointers = new Map();
+  let pinch = null;
+  let pinchMoved = false;
   let raf = 0;
   let resizeObs = null;
   let readoutTimer = null;
@@ -326,6 +332,9 @@ export async function render(root, params = {}) {
     }
   };
   let downloading = false;
+  let coverageData = null;
+  let coverageKey = "";
+  let coverageTimer = null;
   let cacheInfo = {
     tile_count: Number(layers.cache?.tile_count) || 0,
     total_mb: Number(layers.cache?.total_mb) || 0,
@@ -421,6 +430,49 @@ export async function render(root, params = {}) {
   const downloadBtn = iconBtn("download", "Download this area for offline use", openDownloadDialog);
   downloadBtn.dataset.tool = "download";
   tools.appendChild(downloadBtn);
+
+  // Follow the live/phone position when it changes.
+  function toggleFollow() {
+    followLive = !followLive;
+    try { localStorage.setItem("darksec.map.follow", followLive ? "1" : "0"); } catch {}
+    const b = tools.querySelector('[data-tool="follow"]');
+    if (b) b.classList.toggle("active", followLive);
+    if (followLive) {
+      const live = livePosition();
+      if (live) {
+        view.lat = live.lat;
+        view.lon = live.lon;
+        view.zoom = Math.max(view.zoom, 12);
+        draw();
+      }
+      toast("Following live position", "success");
+    } else {
+      toast("Follow off", "");
+    }
+  }
+  const followBtn = iconBtn("satellite", "Follow live position", toggleFollow);
+  followBtn.dataset.tool = "follow";
+  followBtn.classList.toggle("active", followLive);
+  tools.insertBefore(followBtn, downloadBtn);
+
+  function exportMapPng() {
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+    canvas.toBlob((blob) => {
+      if (!blob) { toast("Could not export the map view", "error"); return; }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `darksec-map-${stamp}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      toast("Map view exported as PNG", "success");
+    }, "image/png");
+  }
+  const exportBtn = iconBtn("save", "Export current view as PNG", exportMapPng);
+  exportBtn.dataset.tool = "export";
+  tools.appendChild(exportBtn);
   shell.appendChild(tools);
 
   const attribution = h("div", { class: "map-attribution tiny" }, "");
@@ -444,12 +496,18 @@ export async function render(root, params = {}) {
 
   /* ------------------------------------------------------------ side panels */
   const search = h("input", { class: "input", type: "search", placeholder: "Filter waypoints…", autocomplete: "off" });
+  const goTo = h("input", { class: "input", type: "search",
+    placeholder: "Go to lat,lon · MGRS/UTM · waypoint · address", autocomplete: "off" });
+  goTo.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); mapGoTo(goTo.value); }
+  });
   const wpList = h("div", { class: "col gap-4" });
   const wpPanel = panel({
     title: "Waypoints",
     sub: `${waypoints.length} plotted`,
     icon: "pin",
     body: h("div", { class: "col" },
+      h("div", { class: "search-box" }, icon("target"), goTo),
       h("div", { class: "search-box" }, icon("search"), search),
       wpList,
       h("div", { class: "row wrap mt-10" },
@@ -481,9 +539,18 @@ export async function render(root, params = {}) {
     ["intelCables", "Cables / landing points"],
     ["intelCctv", "CCTV / cameras (OSM)"],
     ["intelDayNight", "Day / night"],
+    ["coverage", "Cached tile coverage"],
   ];
   for (const [key, label] of layerDefs) {
-    const cb = checkbox(label, visible[key], (on) => { visible[key] = on; draw(); });
+    const cb = checkbox(label, visible[key], (on) => {
+      visible[key] = on;
+      if (key === "coverage") {
+        coverageKey = "";
+        if (!on) coverageData = null;
+        scheduleCoverage();
+      }
+      draw();
+    });
     cb.dataset.layer = key;
     if (key === "basemap" && !tileAvailable) {
       cb.querySelector("input").disabled = true;
@@ -497,6 +564,8 @@ export async function render(root, params = {}) {
   displayOpts.appendChild(checkbox("Show global ALPR cameras (DeFlock/OSM)", visible.cctvShowAlpr, (on) => { visible.cctvShowAlpr = on; draw(); renderIntelDetails(); }));
   displayOpts.appendChild(checkbox("Satellites: only above horizon", visible.satsOverheadOnly, (on) => { visible.satsOverheadOnly = on; draw(); renderIntelDetails(); }));
   displayOpts.appendChild(checkbox("Auto-refresh map intel (60s)", liveEnabled, (on) => { liveEnabled = on; scheduleLive(); }));
+  const coverageInfo = h("div", { class: "tiny muted" });
+  displayOpts.appendChild(coverageInfo);
   layerRows.appendChild(displayOpts);
   cacheStatusEl = h("div", { class: "map-cache-status tiny muted", text: cacheStatusText() });
   labelStatusEl = h("div", { class: "tiny muted", text: "" });
@@ -660,8 +729,10 @@ export async function render(root, params = {}) {
     ctx.fillStyle = "#030806";
     ctx.fillRect(0, 0, w, hh);
     const _dbgMinZ = minZ;
-    hudZoom.lastChild.textContent = String(view.zoom);
-    hudCenter.textContent = hidePosition ? "OP//MASKED" : `${view.lat.toFixed(4)} ${view.lon.toFixed(4)} z=${view.zoom} minZ=${_dbgMinZ} w=${w}`;
+    const zoomLabel = Number(view.zoom.toFixed(2)).toString();
+    hudZoom.lastChild.textContent = zoomLabel;
+    hudCenter.textContent = hidePosition ? "OP//MASKED"
+      : `${view.lat.toFixed(4)} ${view.lon.toFixed(4)} z=${zoomLabel} minZ=${_dbgMinZ} w=${w}`;
 
     if (visible.basemap) drawTiles(ctx, w, hh);
 
@@ -681,6 +752,7 @@ export async function render(root, params = {}) {
     // Labels are an overlay above the shaded vector land/country fills;
     // drawing them under those layers made them too dark to read.
     if (visible.basemap) drawLabelTiles(ctx, w, hh);
+    if (visible.coverage) drawCoverage(ctx, w, hh);
     if (visible.graticule) drawGraticule(ctx, w, hh);
     if (visible.tracks) drawTracks(ctx, w, hh);
     if (visible.waypoints) drawWaypoints(ctx, w, hh);
@@ -699,6 +771,66 @@ export async function render(root, params = {}) {
     positionMapPopup();
     scheduleAlprFetch();
     scheduleAutoPack();
+    scheduleCoverage();
+  }
+
+  function drawCoverage(ctx, w, hh) {
+    const data = coverageData;
+    if (!data || !Array.isArray(data.tiles) || !data.tiles.length) return;
+    const z = Number(data.z) || 0;
+    const n = 2 ** z;
+    const c = centerWorld();
+    const left = c.x - w / 2;
+    const top = c.y - hh / 2;
+    const size = c.scale / n;
+    ctx.save();
+    ctx.fillStyle = "rgba(93,255,154,.13)";
+    ctx.strokeStyle = "rgba(93,255,154,.45)";
+    ctx.lineWidth = 1;
+    for (const [x, y] of data.tiles) {
+      const sx = (x / n) * c.scale - left;
+      const sy = (y / n) * c.scale - top;
+      if (sx + size < 0 || sy + size < 0 || sx > w || sy > hh) continue;
+      ctx.fillRect(sx, sy, size, size);
+      ctx.strokeRect(sx + 0.5, sy + 0.5, Math.max(0, size - 1), Math.max(0, size - 1));
+    }
+    ctx.restore();
+  }
+
+  async function loadCoverage() {
+    if (disposed || !visible.coverage) return;
+    const z = Math.max(0, Math.min(18, Math.round(view.zoom)));
+    const b = viewportBounds();
+    const key = `${activeSource}|${z}|${b.latMin.toFixed(3)}|${b.lonMin.toFixed(3)}|` +
+      `${b.latMax.toFixed(3)}|${b.lonMax.toFixed(3)}|${cacheGeneration}`;
+    if (key === coverageKey) return;
+    coverageKey = key;
+    try {
+      const r = await api.get(`/api/map/cache/coverage?lat_min=${encodeURIComponent(b.latMin)}` +
+        `&lon_min=${encodeURIComponent(b.lonMin)}&lat_max=${encodeURIComponent(b.latMax)}` +
+        `&lon_max=${encodeURIComponent(b.lonMax)}&z=${z}&source=${encodeURIComponent(activeSource)}`);
+      if (disposed || key !== coverageKey) return;
+      coverageData = r;
+      if (coverageInfo) {
+        coverageInfo.textContent = r.truncated
+          ? `Coverage: too many tiles at z${z} — zoom in`
+          : `Coverage @ z${z}: ${r.pct}% cached (${r.cached}/${r.total} tiles)`;
+      }
+      draw();
+    } catch (err) {
+      coverageKey = "";
+      if (coverageInfo) coverageInfo.textContent = `Coverage unavailable: ${err.message}`;
+    }
+  }
+
+  function scheduleCoverage() {
+    if (!visible.coverage) {
+      coverageData = null;
+      if (coverageInfo) coverageInfo.textContent = "";
+      return;
+    }
+    clearTimeout(coverageTimer);
+    coverageTimer = setTimeout(loadCoverage, 250);
   }
 
   /* ------------------------------------------------------- offline map packs */
@@ -847,6 +979,7 @@ export async function render(root, params = {}) {
       }
       if (cachePending) {
         if (cacheRefreshTimer) clearTimeout(cacheRefreshTimer);
+    clearTimeout(coverageTimer);
         cacheRefreshTimer = setTimeout(() => {
           cacheRefreshTimer = null;
           if (!disposed) refreshCache();
@@ -2326,6 +2459,19 @@ export async function render(root, params = {}) {
     ctx.restore();
   }
 
+  function livePosition() {
+    const lat = Number(store.settings?.lat);
+    const lon = Number(store.settings?.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    if (Math.abs(lat) > 85 || Math.abs(lon) > 180) return null;
+    return { lat, lon };
+  }
+
+  function metersPerPixel() {
+    const c = centerWorld();
+    return Math.cos(view.lat * Math.PI / 180) * 2 * Math.PI * R / c.scale;
+  }
+
   function drawPosition(ctx, w, hh) {
     if (hidePosition) return;
     const lat = Number(store.settings?.lat), lon = Number(store.settings?.lon);
@@ -2334,6 +2480,17 @@ export async function render(root, params = {}) {
     if (s.x < -20 || s.y < -20 || s.x > w + 20 || s.y > hh + 20) return;
     const quality = positionConfidence(store.settings || {});
     const color = quality.tone === "danger" ? "#ff5c5c" : quality.tone === "warn" ? "#ffb02e" : "#48d7ff";
+    // Accuracy halo: GPS error radius at this latitude/zoom (capped so a
+    // coarse network fix does not paint over the whole map).
+    const accuracy = Number(store.settings?.position_accuracy_m);
+    if (Number.isFinite(accuracy) && accuracy > 0) {
+      const radius = Math.min(220, accuracy / Math.max(0.01, metersPerPixel()));
+      ctx.save();
+      ctx.beginPath(); ctx.arc(s.x, s.y, radius, 0, Math.PI * 2);
+      ctx.globalAlpha = 0.08; ctx.fillStyle = color; ctx.fill();
+      ctx.globalAlpha = 0.4; ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.stroke();
+      ctx.restore();
+    }
     ctx.strokeStyle = color; ctx.lineWidth = 1.4;
     ctx.beginPath(); ctx.arc(s.x, s.y, 7, 0, Math.PI * 2); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(s.x - 11, s.y); ctx.lineTo(s.x + 11, s.y); ctx.moveTo(s.x, s.y - 11); ctx.lineTo(s.x, s.y + 11); ctx.stroke();
@@ -2407,8 +2564,9 @@ export async function render(root, params = {}) {
   }
   function zoomBy(delta) { zoomAt(view.zoom + delta); }
   function home() {
-    view.lat = hidePosition ? 20 : homeLat;
-    view.lon = hidePosition ? 0 : homeLon;
+    const live = livePosition();
+    view.lat = hidePosition ? 20 : (live ? live.lat : homeLat);
+    view.lon = hidePosition ? 0 : (live ? live.lon : homeLon);
     view.zoom = clampViewZoom(hidePosition ? 2 : 10);
     selected = null;
     draw();
@@ -2429,7 +2587,7 @@ export async function render(root, params = {}) {
     measureMode = !measureMode;
     placeMode = false;
     canvas.classList.toggle("picking", measureMode || placeMode);
-    shell.querySelectorAll(".map-tools button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "route" && measureMode));
+    shell.querySelectorAll(".map-tools button").forEach((b) => b.classList.toggle("active", (b.dataset.tool === "route" && measureMode) || (b.dataset.tool === "follow" && followLive)));
     updateModeHud();
     if (!measureMode) measurePoints = [];
     draw();
@@ -2438,7 +2596,7 @@ export async function render(root, params = {}) {
     placeMode = !placeMode;
     measureMode = false;
     canvas.classList.toggle("picking", placeMode);
-    shell.querySelectorAll(".map-tools button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "pin" && placeMode));
+    shell.querySelectorAll(".map-tools button").forEach((b) => b.classList.toggle("active", (b.dataset.tool === "pin" && placeMode) || (b.dataset.tool === "follow" && followLive)));
     updateModeHud();
   }
   function updateModeHud() {
@@ -2478,6 +2636,77 @@ export async function render(root, params = {}) {
       renderWaypoints();
       draw();
     } catch (err) { toast(err.message, "error"); }
+  }
+
+  function stopFollow() {
+    if (!followLive) return;
+    followLive = false;
+    try { localStorage.setItem("darksec.map.follow", "0"); } catch {}
+    const b = tools.querySelector('[data-tool="follow"]');
+    if (b) b.classList.remove("active");
+  }
+
+  function gotoLatLon(lat, lon, label, zoom = 13) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    stopFollow();
+    view.lat = clamp(lat, -85, 85);
+    view.lon = wrapLon(lon);
+    view.zoom = clampViewZoom(Math.max(view.zoom, zoom));
+    selected = null;
+    draw();
+    toast(label ? `Moved to ${String(label).slice(0, 80)}` : "Moved", "success");
+  }
+
+  async function mapGoTo(raw) {
+    const q = String(raw || "").trim();
+    if (!q) return;
+    const pair = q.match(/^([+-]?\d{1,3}(?:\.\d+)?)\s*[,\s]\s*([+-]?\d{1,3}(?:\.\d+)?)$/);
+    if (pair) {
+      const lat = Number(pair[1]), lon = Number(pair[2]);
+      if (Math.abs(lat) <= 85 && Math.abs(lon) <= 180) {
+        gotoLatLon(lat, lon, `${lat.toFixed(5)}, ${lon.toFixed(5)}`, 14);
+        return;
+      }
+    }
+    const folded = q.toLowerCase();
+    const wp = waypoints.find((w) => String(w.name || "").toLowerCase() === folded)
+      || waypoints.find((w) => String(w.name || "").toLowerCase().includes(folded));
+    if (wp) {
+      selectWaypoint(wp);
+      gotoLatLon(Number(wp.lat), Number(wp.lon), wp.name, 14);
+      return;
+    }
+    const looksMgrs = /^\d{1,2}[C-X][A-Z]{2}\s*\d{0,10}$/i.test(q);
+    const looksUtm = /^\d{1,2}\s*[NS]?\s+\d{3,7}(?:\.\d+)?\s*[Ee]?\s+\d{3,7}(?:\.\d+)?\s*[Nn]?$/i.test(q);
+    // A bare apostrophe is common in place names (St. John's); only treat
+    // the query as DMS when it contains a degree mark or is digits/hemispheres
+    // only.
+    const looksDms = /[°′″]/.test(q)
+      || (/^[NSEW0-9\s.,'"\-]+$/i.test(q) && /[NSEW]/i.test(q) && /\d/.test(q));
+    const type = looksMgrs ? "mgrs" : looksUtm ? "utm" : looksDms ? "dms" : null;
+    if (type) {
+      try {
+        const r = await api.post("/api/nav/convert", { type, value: q });
+        if (Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lon))) {
+          gotoLatLon(Number(r.lat), Number(r.lon), q, 13);
+          return;
+        }
+      } catch (err) {
+        toast(err.message || "Could not parse that grid reference", "error");
+        return;
+      }
+    }
+    try {
+      const r = await api.post("/api/nav/geocode", { address: q });
+      const hit = (r.results || [])[0];
+      if (hit) {
+        gotoLatLon(Number(hit.lat), Number(hit.lon), hit.label || q, 14);
+      } else {
+        toast("No match for that place", "warn");
+      }
+    } catch (err) {
+      toast(err.message || "Address lookup failed", "error");
+    }
   }
 
   function renderWaypoints() {
@@ -2976,14 +3205,50 @@ export async function render(root, params = {}) {
 
   /* --------------------------------------------------------------- events */
   canvas.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const rect = canvas.getBoundingClientRect();
+      const mx = (a.x + b.x) / 2 - rect.left;
+      const my = (a.y + b.y) / 2 - rect.top;
+      pinch = {
+        dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+        anchor: screenToLatLon(mx, my),
+        zoom: view.zoom,
+      };
+      drag = null;
+      moved = true;
+      pinchMoved = true;
+      canvas.classList.add("dragging");
+      return;
+    }
     drag = { x: e.clientX, y: e.clientY, lat: view.lat, lon: view.lon };
     moved = false;
     canvas.classList.add("dragging");
   });
   let lastHoverCheck = 0;
   canvas.addEventListener("pointermove", (e) => {
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pointers.size >= 2) {
+      const [a, b] = [...pointers.values()];
+      const rect = canvas.getBoundingClientRect();
+      const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+      const mx = (a.x + b.x) / 2 - rect.left;
+      const my = (a.y + b.y) / 2 - rect.top;
+      const z = clamp(pinch.zoom + Math.log2(dist / pinch.dist), minViewZoom(), 18);
+      const scale = TILE * (2 ** z);
+      const p = project(pinch.anchor.lat, pinch.anchor.lon);
+      const cx = p.x * scale - (mx - canvas.clientWidth / 2);
+      const cy = p.y * scale - (my - canvas.clientHeight / 2);
+      const ll = unproject(cx / scale, cy / scale);
+      view.zoom = z;
+      view.lat = clamp(ll.lat, -85, 85);
+      view.lon = wrapLon(ll.lon);
+      draw();
+      return;
+    }
     if (drag) {
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
@@ -3021,17 +3286,26 @@ export async function render(root, params = {}) {
       canvas.classList.remove("hover-intel");
     }
   });
-  canvas.addEventListener("pointerup", (e) => {
-    const wasMoved = moved;
+  function endCanvasPointer(e, cancelled) {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) pinch = null;
+    if (pointers.size > 0) {
+      // A finger is still down after a pinch; never treat it as a tap.
+      drag = null;
+      return;
+    }
+    const wasMoved = moved || pinchMoved;
     drag = null;
+    moved = false;
+    pinchMoved = false;
     canvas.classList.remove("dragging");
-    if (wasMoved) return;
+    if (wasMoved || cancelled) return;
     const rect = canvas.getBoundingClientRect();
     const ll = screenToLatLon(e.clientX - rect.left, e.clientY - rect.top);
     if (placeMode) {
       placeMode = false;
       canvas.classList.remove("picking");
-      shell.querySelectorAll(".map-tools button").forEach((b) => b.classList.toggle("active", false));
+      shell.querySelectorAll(".map-tools button").forEach((b) => b.classList.toggle("active", b.dataset.tool === "follow" && followLive));
       updateModeHud();
       addWaypoint(ll);
       return;
@@ -3070,8 +3344,10 @@ export async function render(root, params = {}) {
       renderIntelDetails(); renderWaypoints(); draw();
     }
     updateReadout(ll);
-  });
-  canvas.addEventListener("pointerleave", () => { if (!drag) hover = null; canvas.classList.remove("hover-intel"); });
+  }
+  canvas.addEventListener("pointerup", (e) => endCanvasPointer(e, false));
+  canvas.addEventListener("pointercancel", (e) => endCanvasPointer(e, true));
+  canvas.addEventListener("pointerleave", () => { if (!drag && !pinch) hover = null; canvas.classList.remove("hover-intel"); });
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
     const rect = canvas.getBoundingClientRect();
@@ -3171,6 +3447,20 @@ export async function render(root, params = {}) {
   }
   document.addEventListener("keydown", onKey);
 
+  // Phone GPS / manual fixes update store.settings without re-mounting the
+  // map. Redraw the position marker and, when follow is on, move the view.
+  const unsubStore = store.subscribe((_state, type) => {
+    if (disposed || !["settings", "status"].includes(type)) return;
+    if (followLive) {
+      const live = livePosition();
+      if (live) {
+        view.lat = live.lat;
+        view.lon = live.lon;
+      }
+    }
+    draw();
+  });
+
   const onBrowserOnline = () => {
     mapOnline = true;
     updateAutoPackText();
@@ -3196,6 +3486,7 @@ export async function render(root, params = {}) {
     if (movingPollTimer) clearInterval(movingPollTimer);
     if (downloadJobsTimer) clearInterval(downloadJobsTimer);
     document.removeEventListener("pointerup", onDownloadPointerUp, true);
+    unsubStore();
     if (alprFetchTimer) clearTimeout(alprFetchTimer);
     if (cacheRefreshTimer) clearTimeout(cacheRefreshTimer);
     clearTimeout(readoutTimer);

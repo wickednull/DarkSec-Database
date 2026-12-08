@@ -3,7 +3,7 @@
    Raster style (no external glyphs/sprites). True DEM terrain requires raster-dem tiles. */
 import { api, download } from "../api.js";
 import { store } from "../store.js";
-import { h, pageHead, btn, alertStrip, loading, fmt, toast, panel, checkbox, select, field, badge, iconBtn, icon, modal } from "../components.js";
+import { h, pageHead, btn, alertStrip, loading, fmt, toast, panel, checkbox, select, field, input, badge, iconBtn, icon, modal } from "../components.js";
 import { positionConfidence, opsecActive, readTextFile, fullscreenToggle } from "./shared.js?v=opsec-2";
 import * as U from "../units.js";
 
@@ -37,7 +37,7 @@ function rasterStyle(revision = "", source = "", generation = 0, labelsOverlay =
   if (generation) params.set("b", String(generation));
   const suffix = params.toString() ? `?${params.toString()}` : "";
   const tile = `${location.origin}/api/map/tiles/{z}/{x}/{y}.png${suffix}`;
-  const attribution = mbtilesAttribution || "Local/offline tiles · DarkSec";
+  const attribution = mbtilesAttribution || "Local/offline tiles · NightWatch";
   const sources = {
     local: { type: "raster", tiles: [tile], tileSize: 256, attribution },
   };
@@ -64,7 +64,7 @@ function rasterStyle(revision = "", source = "", generation = 0, labelsOverlay =
     layers.push({ id: "labels-roads", type: "raster", source: "labelsRoads",
                   paint: { "raster-opacity": 0.96, "raster-fade-duration": 0 } });
   }
-  return { version: 8, name: "DarkSec Raster", sources, layers };
+  return { version: 8, name: "NightWatch Raster", sources, layers };
 }
 
 async function vectorStyle(revision = "") {
@@ -281,6 +281,8 @@ export async function render(root, params = {}) {
   const state = { maxAgeHours: 0, show: { hazards:true, conflict:true, aircraft:true, sats:true, satsOverheadOnly:false, maritime:true, cables:true, cctv:true, cctvAlpr:true, wind:false, rain:false, cloud:false, terrain: !!demStatus?.available, waypoints:true, tracks:true, daynight:true, home:!hidePosition, scale:true }, live: true, lastRefresh: Date.now() };
   let map = null, popup = null, scaleControl = null, daynightTimer = null, glLiveTimer = null, liveTimer = null, freshTimer = null, inspector = null;
   let disposed = false;
+  let followGl = false;
+  try { followGl = localStorage.getItem("darksec.map.gl.follow") === "1"; } catch {}
   let movingFetchedAt = Date.now();
   let movingTimer = null, movingPollTimer = null;
   let mapStyle = null;
@@ -319,6 +321,50 @@ export async function render(root, params = {}) {
   root.style.position = "relative";
   boot.classList.add("map-loading-overlay");
   root.appendChild(boot);
+  function livePositionGl() {
+    const lat = Number(store.settings?.lat);
+    const lon = Number(store.settings?.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    if (Math.abs(lat) > 85 || Math.abs(lon) > 180) return null;
+    return { lat, lon };
+  }
+  function updateGlHome() {
+    if (!map || hidePosition) return;
+    const live = livePositionGl();
+    const src = map.getSource('home');
+    if (live && src) {
+      src.setData(fc([pt(live.lon, live.lat, {
+        kind: 'home', title: 'Live position', source: positionInfo.mapLabel,
+      })]));
+    }
+  }
+  function resetGlView() {
+    const live = livePositionGl();
+    map?.easeTo({
+      center: hidePosition ? [0, 20] : (live ? [live.lon, live.lat] : [homeLon, homeLat]),
+      zoom: hidePosition ? 1.6 : 4, pitch: 0, bearing: 0,
+    });
+  }
+  const followGlBtn = btn("FOLLOW", { icon: "satellite", onClick: toggleGlFollow });
+  function updateGlFollowUi() {
+    const label = followGlBtn.querySelector("span");
+    if (label) label.textContent = followGl ? "FOLLOW ON" : "FOLLOW";
+    followGlBtn.classList.toggle("btn-primary", followGl);
+  }
+  function toggleGlFollow() {
+    followGl = !followGl;
+    try { localStorage.setItem("darksec.map.gl.follow", followGl ? "1" : "0"); } catch {}
+    updateGlFollowUi();
+    if (followGl) {
+      const live = livePositionGl();
+      if (live && map) map.easeTo({ center: [live.lon, live.lat], duration: 600 });
+      toast("Following live position", "success");
+    } else {
+      toast("Follow off", "");
+    }
+  }
+  updateGlFollowUi();
+
   root.appendChild(pageHead({
     kicker: "COMMAND // TERRAIN (GL)",
     title: "Map & Terrain — 3D/GL",
@@ -328,7 +374,9 @@ export async function render(root, params = {}) {
       btn("3D GL", { icon: "layers", tone: "primary", onClick: () => { location.hash = "#/map?renderer=gl"; } }),
       btn("IMPORT GPX", { icon: "upload", onClick: importGpxGl }),
       btn("EXPORT GPX", { icon: "download", onClick: () => download("/api/map/gpx/export", "darksec-waypoints.gpx") }),
-      btn("RESET", { icon: "target", onClick: () => map?.easeTo({ center: hidePosition ? [0,20] : [homeLon,homeLat], zoom: hidePosition ? 1.6 : 4, pitch:0, bearing:0 }) }),
+      btn("EXPORT PNG", { icon: "save", onClick: exportGlPng }),
+      btn("RESET", { icon: "target", onClick: resetGlView }),
+      followGlBtn,
       btn("PITCH 45°", { icon: "layers", onClick: () => map?.easeTo({ pitch:45, duration:600 }) }),
       btn("GLOBE/FLAT", { icon: "globe", onClick: toggleProjection }),
       btn("REFRESH OVERLAYS", { icon: "refresh", tone:"ghost", onClick: refreshOverlays }),
@@ -457,13 +505,93 @@ export async function render(root, params = {}) {
   const basemapNote = mbInfo.vector
     ? h("div", { class: "tiny muted wrap-any", text: `Basemap: vector · ${(mbInfo.layers || []).join(", ") || "layers unknown"} · z${mbArchive.minzoom ?? "?"}–${mbArchive.maxzoom ?? "?"}${mbArchive.indexed ? "" : " · NO TILE INDEX (slow)"}` })
     : h("div", { class: "tiny muted", text: "Basemap: raster tiles / bundled overview" });
+  const glCoverageEl = h("div", { class: "tiny muted", text: "Cached coverage: —" });
   side.appendChild(panel({ title:"GL Layers", icon:"layers", body: h("div",{class:"col gap-8"},
-    field("INTEL AGE", ageSel), layerBox, basemapNote, liveCheck, freshText,
+    field("INTEL AGE", ageSel), layerBox, basemapNote, glCoverageEl, liveCheck, freshText,
     h("div", { class: "row wrap gap-6 mt-6" },
       btn("REFRESH DATA", { size:"sm", icon:"refresh", onClick: refreshData }),
       btn("FIT DATA", { size:"sm", tone:"ghost", onClick: fitData }))
   ) }));
   side.appendChild(panel({ title:"Situational Summary", icon:"globe", body: statsBox }));
+
+  const glGo = input({ placeholder: "Go to lat,lon · MGRS/UTM · waypoint…" });
+  glGo.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); glGoTo(glGo.value); }
+  });
+  const glWpFilter = input({ placeholder: "Filter waypoints…" });
+  const glWpList = h("div", { class: "col gap-4" });
+  const glWpCount = h("div", { class: "tiny muted", text: `${waypoints.length} plotted` });
+  function renderGlWaypoints() {
+    const q = glWpFilter.value.trim().toLowerCase();
+    const items = waypoints
+      .filter((w) => !q || `${w.name || ""} ${w.type || ""} ${w.note || ""}`.toLowerCase().includes(q))
+      .slice(0, 60);
+    glWpList.replaceChildren();
+    if (!items.length) {
+      glWpList.appendChild(h("div", { class: "tiny muted", text: "No matching waypoints." }));
+      return;
+    }
+    for (const w of items) {
+      glWpList.appendChild(h("div", { class: "list-item", style: { cursor: "pointer" },
+        onclick: () => map?.easeTo({
+          center: [Number(w.lon), Number(w.lat)],
+          zoom: Math.max(map.getZoom(), 13), duration: 600,
+        }) },
+        h("div", { class: "li-main" },
+          h("div", { class: "li-title", text: w.name || "Waypoint" }),
+          h("div", { class: "li-sub", text: `${w.type || "WAYPOINT"} · ${Number(w.lat).toFixed(4)}, ${Number(w.lon).toFixed(4)}` }))));
+    }
+  }
+  function fitGlWaypoints() {
+    const coords = waypoints
+      .map((w) => [Number(w.lon), Number(w.lat)])
+      .filter(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat));
+    if (!coords.length) { toast("No waypoints to fit", "warn"); return; }
+    if (coords.length === 1) { map?.easeTo({ center: coords[0], zoom: 12 }); return; }
+    try {
+      const bounds = coords.reduce((b, c) => b.extend(c), new maplibregl.LngLatBounds(coords[0], coords[0]));
+      map?.fitBounds(bounds, { padding: 40, maxZoom: 12, duration: 600 });
+    } catch { toast("Could not fit waypoints", "error"); }
+  }
+  async function glGoTo(raw) {
+    const q = String(raw || "").trim();
+    if (!q) return;
+    const pair = q.match(/^([+-]?\d{1,3}(?:\.\d+)?)\s*[,\s]\s*([+-]?\d{1,3}(?:\.\d+)?)$/);
+    if (pair) {
+      const lat = Number(pair[1]), lon = Number(pair[2]);
+      if (Math.abs(lat) <= 85 && Math.abs(lon) <= 180) {
+        map?.easeTo({ center: [lon, lat], zoom: Math.max(map?.getZoom() || 4, 13), duration: 600 });
+        return;
+      }
+    }
+    const wp = waypoints.find((w) => String(w.name || "").toLowerCase() === q.toLowerCase())
+      || waypoints.find((w) => String(w.name || "").toLowerCase().includes(q.toLowerCase()));
+    if (wp) {
+      map?.easeTo({ center: [Number(wp.lon), Number(wp.lat)],
+        zoom: Math.max(map?.getZoom() || 4, 13), duration: 600 });
+      return;
+    }
+    const type = /^\d{1,2}[C-X][A-Z]{2}/i.test(q) ? "mgrs" : "utm";
+    try {
+      const r = await api.post("/api/nav/convert", { type, value: q });
+      if (Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lon))) {
+        map?.easeTo({ center: [Number(r.lon), Number(r.lat)],
+          zoom: Math.max(map?.getZoom() || 4, 13), duration: 600 });
+        return;
+      }
+    } catch {}
+    toast("No match for that location", "warn");
+  }
+  glWpFilter.addEventListener("input", renderGlWaypoints);
+  renderGlWaypoints();
+  side.appendChild(panel({ title:"Waypoints", icon:"pin",
+    body: h("div", { class: "col gap-6" },
+      field("GO TO", glGo),
+      glWpCount, field("FILTER", glWpFilter), glWpList,
+      h("div", { class: "row gap-6" },
+        btn("FIT", { size: "sm", onClick: fitGlWaypoints }),
+        btn("MANAGE IN 2D", { size: "sm", tone: "ghost",
+          onClick: () => { location.hash = "#/map"; } }))) }));
 
   const glDownloads = h("div", { class: "col gap-6" },
     h("div", { class: "tiny muted", text: "No downloads yet." }));
@@ -650,12 +778,27 @@ export async function render(root, params = {}) {
   const mbMaxZoom = Number.isFinite(Number(mbArchive.maxzoom)) ? Number(mbArchive.maxzoom) : 22;
   const initialZoom = hidePosition ? 1.6 : Math.min(mbMaxZoom, Math.max(3.5, mbMinZoom));
   const baseInitialZoom = (hasLink || hasLinkZoom) ? glZoom : initialZoom;
+  const GL_VIEW_KEY = "darksec.map.gl.view";
+  let savedGlView = null;
+  if (!hidePosition && !hasLink && !hasLinkZoom) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(GL_VIEW_KEY) || "null");
+      if (raw && [raw.lng, raw.lat, raw.zoom].every((v) => Number.isFinite(Number(v)))) {
+        savedGlView = raw;
+      }
+    } catch {}
+  }
   map = new maplibregl.Map({
-    container, style: mapStyle, center: hidePosition ? [0,20] : glCenter,
-    zoom: baseInitialZoom, pitch:0, bearing:0, attributionControl:true, maxPitch:85,
+    container, style: mapStyle,
+    center: savedGlView ? [Number(savedGlView.lng), Number(savedGlView.lat)]
+      : (hidePosition ? [0,20] : glCenter),
+    zoom: savedGlView ? Math.max(0, Math.min(22, Number(savedGlView.zoom))) : baseInitialZoom,
+    pitch: savedGlView ? Number(savedGlView.pitch) || 0 : 0,
+    bearing: savedGlView ? Number(savedGlView.bearing) || 0 : 0,
+    attributionControl: true, maxPitch: 85, preserveDrawingBuffer: true,
     canvasContextAttributes: { alpha: true, antialias: true },
   });
-  if ((mbInfo.vector || mbInfo.raster) && !hidePosition && !hasLink && !hasLinkZoom) {
+  if ((mbInfo.vector || mbInfo.raster) && !hidePosition && !hasLink && !hasLinkZoom && !savedGlView) {
     const b = mbArchive.bounds;
     if (Array.isArray(b) && b.length === 4 && b.every((v) => Number.isFinite(Number(v)))) {
       const span = Math.max(Number(b[2]) - Number(b[0]), Number(b[3]) - Number(b[1]));
@@ -1126,11 +1269,11 @@ export async function render(root, params = {}) {
     for (const a of (intel?.aircraft||[]).slice(0,200)) if(Number.isFinite(Number(a.lon))&&Number.isFinite(Number(a.lat))) coords.push([Number(a.lon),Number(a.lat)]);
     for (const s of (intel?.satellites||[]).slice(0,250)) if(Number.isFinite(Number(s.lon))&&Number.isFinite(Number(s.lat))) coords.push([Number(s.lon),Number(s.lat)]);
     for (const w of waypoints) if(Number.isFinite(Number(w.lon))&&Number.isFinite(Number(w.lat))) coords.push([Number(w.lon),Number(w.lat)]);
-    if (coords.length < 1) { map.easeTo({ center: hidePosition ? [0,20] : [homeLon,homeLat], zoom: hidePosition ? 1.6 : 4 }); return; }
+    if (coords.length < 1) { resetGlView(); return; }
     if (coords.length === 1) { map.easeTo({ center: coords[0], zoom: 8 }); return; }
     let minX=180,minY=85,maxX=-180,maxY=-85;
     for (const [x,y] of coords) { if(x<minX)minX=x; if(y<minY)minY=y; if(x>maxX)maxX=x; if(y>maxY)maxY=y; }
-    try { map.fitBounds([[minX,minY],[maxX,maxY]], { padding: 40, maxZoom: 10, duration: 700 }); } catch { map.easeTo({ center: hidePosition ? [0,20] : [homeLon,homeLat], zoom: hidePosition ? 1.6 : 4 }); }
+    try { map.fitBounds([[minX,minY],[maxX,maxY]], { padding: 40, maxZoom: 10, duration: 700 }); } catch { resetGlView(); }
   }
 
   function fmtProp(k,v){
@@ -1362,9 +1505,11 @@ export async function render(root, params = {}) {
     map.addSource('sunpt', { type:'geojson', data: dn.sun });
     map.addLayer({ id:'sun-pt', type:'circle', source:'sunpt', paint:{ 'circle-radius':4, 'circle-color':'rgba(255,220,120,0.85)', 'circle-stroke-color':'rgba(255,220,120,0.35)', 'circle-stroke-width':5 } });
 
-    map.addSource('home', { type:'geojson', data: fc([pt(homeLon,homeLat,{kind:'home',title:'Configured position',source:positionInfo.mapLabel})].filter(Boolean)) });
+    map.addSource('home', { type:'geojson', data: fc([pt(homeLon,homeLat,{kind:'home',title:'Live position',source:positionInfo.mapLabel})].filter(Boolean)) });
     map.addLayer({ id:'home-halo', type:'circle', source:'home', paint:{ 'circle-radius':10,'circle-color':'rgba(72,215,255,0.14)','circle-stroke-color':'#48d7ff','circle-stroke-width':1.5 } });
     map.addLayer({ id:'home-dot', type:'circle', source:'home', paint:{ 'circle-radius':3.5,'circle-color':'#48d7ff' } });
+    updateGlHome();
+    scheduleGlCoverage();
 
     map.addSource('waypoints', { type:'geojson', data: fc(waypoints.map(w=>pt(w.lon,w.lat,{kind:'waypoint',title:w.name,type:w.type||'WAYPOINT',note:(w.note||'').slice(0,180)})).filter(Boolean)) });
     map.addLayer({ id:'waypoints', type:'circle', source:'waypoints', paint:{
@@ -1522,8 +1667,84 @@ export async function render(root, params = {}) {
     refreshAlpr(true);
   });
 
+  let glCoverageTimer = null;
+  let glCoverageKey = "";
+  function scheduleGlCoverage() {
+    clearTimeout(glCoverageTimer);
+    glCoverageTimer = setTimeout(loadGlCoverage, 350);
+  }
+  async function loadGlCoverage() {
+    if (disposed || !map) return;
+    const b = map.getBounds();
+    const wrap = (v) => ((Number(v) + 180) % 360 + 360) % 360 - 180;
+    const south = Math.max(-89, Math.min(b.getSouth(), b.getNorth()));
+    const north = Math.min(89, Math.max(b.getSouth(), b.getNorth()));
+    const west = Number(b.getWest()), east = Number(b.getEast());
+    const lons = east - west >= 360
+      ? { lonMin: -180, lonMax: 180 }
+      : { lonMin: wrap(west), lonMax: wrap(east) };
+    const z = Math.max(0, Math.min(18, Math.round(map.getZoom())));
+    const key = `${z}|${south.toFixed(2)}|${north.toFixed(2)}|${lons.lonMin.toFixed(2)}|${lons.lonMax.toFixed(2)}`;
+    if (key === glCoverageKey) return;
+    glCoverageKey = key;
+    try {
+      const r = await api.get(`/api/map/cache/coverage?lat_min=${south}&lon_min=${lons.lonMin}` +
+        `&lat_max=${north}&lon_max=${lons.lonMax}&z=${z}` +
+        `&source=${encodeURIComponent(mapLayers?.activeSource || "esri_imagery")}`);
+      glCoverageEl.textContent = r.truncated
+        ? `Cached @ z${z}: zoom in for coverage`
+        : `Cached @ z${z}: ${r.pct}% (${r.cached}/${r.total} tiles)`;
+    } catch {
+      glCoverageEl.textContent = "Cached coverage: unavailable";
+    }
+  }
+  function exportGlPng() {
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+    try {
+      map.getCanvas().toBlob((blob) => {
+        if (!blob) { toast("Could not export the 3D view", "error"); return; }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `darksec-map-3d-${stamp}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        toast("3D view exported as PNG", "success");
+      }, "image/png");
+    } catch {
+      toast("Could not export the 3D view", "error");
+    }
+  }
+
+  function saveGlView() {
+    if (hidePosition || disposed || !map) return;
+    try {
+      const c = map.getCenter();
+      localStorage.setItem(GL_VIEW_KEY, JSON.stringify({
+        lng: Number(c.lng.toFixed(6)), lat: Number(c.lat.toFixed(6)),
+        zoom: Number(map.getZoom().toFixed(3)),
+        pitch: Number(map.getPitch().toFixed(2)),
+        bearing: Number(map.getBearing().toFixed(2)),
+      }));
+    } catch {}
+  }
+  map.on('moveend', () => { saveGlView(); scheduleGlCoverage(); });
+
+  const unsubGlStore = store.subscribe((_state, type) => {
+    if (disposed || !["settings", "status"].includes(type)) return;
+    updateGlHome();
+    if (followGl && map) {
+      const live = livePositionGl();
+      if (live) map.easeTo({ center: [live.lon, live.lat], duration: 600 });
+    }
+  });
+
   return () => {
+    saveGlView();
     disposed = true;
+    unsubGlStore();
     glFullscreen.destroy();
     document.removeEventListener("keydown", onFsKey);
     try { clearInterval(daynightTimer); clearInterval(glLiveTimer); clearInterval(liveTimer); clearInterval(freshTimer); clearInterval(movingTimer); clearInterval(movingPollTimer); clearInterval(glRepaintTimer); clearInterval(glJobsTimer); clearTimeout(alprFetchTimer); glResize?.disconnect(); popup?.remove(); map?.remove(); } catch {}

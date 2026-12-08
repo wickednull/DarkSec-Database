@@ -767,7 +767,7 @@ export async function render(root) {
           body: JSON.stringify(payload),
         });
         touch();
-        if (resp.status === 401) { window.dispatchEvent(new CustomEvent("darksec:auth")); throw new Error("Session expired. Relaunch from the DarkSec application."); }
+        if (resp.status === 401) { window.dispatchEvent(new CustomEvent("darksec:auth")); throw new Error("Session expired. Relaunch from the NightWatch application."); }
         if (resp.ok && resp.body) {
           usedStream = true;
           if (pendingTicker) { clearInterval(pendingTicker); pendingTicker = null; }

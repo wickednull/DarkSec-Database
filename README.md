@@ -201,6 +201,8 @@ Tile serving is built to stay responsive on slow storage and slow networks. A sm
 
 The 3D globe uses a starfield space background beyond Earth's limb. Toggle **Settings → Offline maps → Starfield space background** if you prefer a plain background.
 
+Both map views share a go-to box (decimal coordinates, MGRS/UTM, waypoint names, or an address while online), a **FOLLOW** control that tracks the live/phone position, and PNG export of the current view. The 2D map also has a **Cached tile coverage** layer with a viewport percentage, touch pinch-zoom/two-finger pan, and an accuracy halo around the position marker; the 3D map remembers its camera between visits.
+
 Aircraft and satellites move continuously between data updates. The client dead-reckons positions every second from the last reported speed and heading; satellite ground velocity comes from local SGP4 propagation. A lightweight `/api/map/moving` snapshot refreshes them every 20 seconds without re-fetching the full intel picture.
 
 **Cache viewed areas automatically** in Settings → Offline maps is on by default: after the map is idle for a few seconds it downloads the missing full zoom stack for the current viewport while online. **Verify cache** removes HTML error pages, partial files, and corrupt images. **Clear offline tiles** removes downloaded tiles.

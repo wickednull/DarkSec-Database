@@ -296,7 +296,7 @@ export async function render(root) {
       h("div", { class: "settings-subhead", text: "Link" }),
       field("Computer interface", phoneInterface, "Connect the phone and computer to the same trusted Wi-Fi or phone hotspot."),
       settingsDetails("How phone GPS works · privacy and limits",
-        h("p", { class: "settings-note-text", text: "The phone uses its normal browser—no external app. This creates a separate HTTPS listener bound only to the selected local IP; the main API remains loopback-only. Keep the phone page open — the session stays connected and fixes keep saving automatically while you work in other DarkSec tabs (not a fixed 5-minute cutoff). Use a trusted AP that allows device-to-device traffic; some phone hotspots isolate clients. iOS/Android may show a self-signed-certificate warning: continue only if you started this session, the URL IP matches this interface, and you are on your private network. The phone must grant location permission. OPSEC mode or STOP ends the listener. Fresh fixes are saved automatically as your position (while OPSEC is off) and update navigation, the almanac, weather/intel references and the status-bar GPS source/age. The listener stays open for newer fixes until you stop it; RE-APPLY is only needed if an automatic save was missed." })),
+        h("p", { class: "settings-note-text", text: "The phone uses its normal browser—no external app. This creates a separate HTTPS listener bound only to the selected local IP; the main API remains loopback-only. Keep the phone page open — the session stays connected and fixes keep saving automatically while you work in other NightWatch tabs (not a fixed 5-minute cutoff). Use a trusted AP that allows device-to-device traffic; some phone hotspots isolate clients. iOS/Android may show a self-signed-certificate warning: continue only if you started this session, the URL IP matches this interface, and you are on your private network. The phone must grant location permission. OPSEC mode or STOP ends the listener. Fresh fixes are saved automatically as your position (while OPSEC is off) and update navigation, the almanac, weather/intel references and the status-bar GPS source/age. The listener stays open for newer fixes until you stop it; RE-APPLY is only needed if an automatic save was missed." })),
       h("div", { class: "settings-actions" }, phoneStartButton, phoneStopButton, phoneAcceptButton),
       phoneQrWrap, phoneUrl, phoneState, phoneFix),
   });
@@ -345,7 +345,7 @@ export async function render(root) {
       lanToggle,
       lanEasy,
       h("div", { class: "form-grid" },
-        field("LAN port", lanPort, "Default 8080. Use 80 only if DarkSec can bind privileged ports; otherwise open http://<ip>:8080/."),
+        field("LAN port", lanPort, "Default 8080. Use 80 only if NightWatch can bind privileged ports; otherwise open http://<ip>:8080/."),
         field("Transport", lanTls, "HTTP is simplest. HTTPS uses a self-signed certificate and phones will warn.")),
       h("div", { class: "settings-actions" }, lanSave),
       h("div", { class: "row gap-6" }, h("span", { class: "small muted", text: "Status:" }), lanStatus),
@@ -473,7 +473,7 @@ export async function render(root) {
     body: h("div", { class: "col" },
       h("div", { class: "tx-warning" },
         h("strong", { text: "TRANSMITTING IS A LEGAL ACT. " }),
-        "You must hold a valid licence or operate under an applicable emergency exception, use the correct power and bandwidth, and avoid interfering with distress, aviation, marine, public safety and protected bands. DarkSec logs every transmit attempt."),
+        "You must hold a valid licence or operate under an applicable emergency exception, use the correct power and bandwidth, and avoid interfering with distress, aviation, marine, public safety and protected bands. NightWatch logs every transmit attempt."),
       h("div", { class: "row wrap" },
         badge(txState ? "TX ENABLED" : "TX DISABLED", txState ? "red" : "green"),
         badge(settings.sdr_tx_attested ? "ATTESTED" : "NOT ATTESTED", settings.sdr_tx_attested ? "amber" : "muted")),
@@ -521,7 +521,7 @@ export async function render(root) {
   const mbCheck = btn("CHECK", { size: "sm", icon: "check", onClick: () => checkMbtiles() });
   const mbDiag = btn("DIAGNOSE", { size: "sm", icon: "info", onClick: () => diagnoseMbtiles() });
   const mbRow = h("div", { class: "row gap-6 wrap" }, h("div", { class: "grow" }, mbtiles), mbScan, mbCheck, mbDiag);
-  const mapCache = input({ value: settings.map_cache_path || "", placeholder: "/media/USB/DarkSec-Tiles (empty = app folder)" });
+  const mapCache = input({ value: settings.map_cache_path || "", placeholder: "/media/USB/NightWatch-Tiles (empty = app folder)" });
   const cacheStatus = h("div", { class: "tiny muted", text: "Checking tile cache…" });
   const cacheScan = btn("FIND USB", { size: "sm", icon: "search", onClick: () => scanCacheLocations() });
   const cacheCheck = btn("CHECK", { size: "sm", icon: "check", onClick: () => refreshCacheStatus(true) });
@@ -599,7 +599,7 @@ export async function render(root) {
         btn("REFRESH", { icon: "refresh", onClick: refreshLibrary })),
       h("div", { class: "hint", text: "Deep indexing reads every PDF and can take hours on a large archive. It runs in the background; the console remains usable." }),
       h("div", { class: "settings-subhead", text: "Bundle" }),
-      field("Manifest URL", bundleUrl, "Official bundle manifest from the DarkSec GitHub release. Leave this URL unless a newer release provides a different manifest."),
+      field("Manifest URL", bundleUrl, "Official document-library bundle manifest. Leave this URL unless a newer release provides a different manifest."),
       h("div", { class: "settings-actions" }, bundleDownloadBtn, bundleCancelBtn),
       bundleProgress,
       bundleJobText,
@@ -1110,7 +1110,7 @@ export async function render(root) {
     ["Data directory", sys.data_dir || "—"],
     ["Database", fmt.bytes(sys.db_bytes)],
     ["Uptime", fmt.duration(sys.uptime_s)],
-    ["Version", `${status.app || "DarkSec"} ${status.version || ""} · ${status.codename || ""}`],
+    ["Version", `NightWatch ${status.version || ""} · ${status.codename || ""}`],
   ]));
   const auditBox = h("div", { class: "list" });
   const auditSummary = h("span", { text: "Recent audit events" });
@@ -1153,7 +1153,7 @@ export async function render(root) {
       updateProgressWrap,
       h("div", { class: "settings-actions" }, updateCheckBtn, updateApplyBtn),
       settingsDetails("What an update changes",
-        h("p", { class: "settings-note-text", text: "Updating fetches and fast-forwards program files from origin. The progress bar and log show each step: checking, fetching, backing up local changes, fast-forwarding, reapplying local edits and finishing. Operator data in fielddata/ is ignored by git and is never changed. Local tracked edits are saved to fielddata/backups and reapplied; untracked files are kept. Restart DarkSec after a successful update to run the new code. Checking for updates contacts the configured remote." }))),
+        h("p", { class: "settings-note-text", text: "Updating fetches and fast-forwards program files from origin. The progress bar and log show each step: checking, fetching, backing up local changes, fast-forwarding, reapplying local edits and finishing. Operator data in fielddata/ is ignored by git and is never changed. Local tracked edits are saved to fielddata/backups and reapplied; untracked files are kept. Restart NightWatch after a successful update to run the new code. Checking for updates contacts the configured remote." }))),
   });
   grid.appendChild(updatePanel);
   loadUpdateStatus();
@@ -1454,7 +1454,7 @@ export async function render(root) {
         } else if (job.result?.local_changes === "saved") {
           toast(job.result.message || "Updated. Local changes saved to backup.", "warn", 9000);
         } else if (job.result?.updated) {
-          toast("Updated. Restart DarkSec to run the new code.", "ok");
+          toast("Updated. Restart NightWatch to run the new code.", "ok");
         } else {
           toast(job.result?.message || "Already up to date");
         }
@@ -1467,10 +1467,10 @@ export async function render(root) {
   async function applyUpdate() {
     if (updateRunning) return;
     const ok = await confirmDialog({
-      title: "Update DarkSec",
+      title: "Update NightWatch",
       message: updateInfo?.dirty
-        ? `Fetch and fast-forward program files from ${updateInfo?.remote_url || "origin"}? Your modified tracked files will be saved to fielddata/backups (patch + copies) and reapplied on top of the new code. If they conflict, the updated tree stays clean and the backup is kept for manual recovery. Operator data in fielddata/ is not changed. DarkSec must be restarted afterward.`
-        : `Fetch and fast-forward program files from ${updateInfo?.remote_url || "origin"}? Operator data in fielddata/ is not changed. DarkSec must be restarted afterward.`,
+        ? `Fetch and fast-forward program files from ${updateInfo?.remote_url || "origin"}? Your modified tracked files will be saved to fielddata/backups (patch + copies) and reapplied on top of the new code. If they conflict, the updated tree stays clean and the backup is kept for manual recovery. Operator data in fielddata/ is not changed. NightWatch must be restarted afterward.`
+        : `Fetch and fast-forward program files from ${updateInfo?.remote_url || "origin"}? Operator data in fielddata/ is not changed. NightWatch must be restarted afterward.`,
       confirmText: "UPDATE",
       requireText: "UPDATE",
     });
@@ -2959,6 +2959,18 @@ export async function render(root) {
   lat.addEventListener("input", onPos);
   lon.addEventListener("input", onPos);
   updateCoordPreview();
+
+  grid.appendChild(panel({
+    title: "About",
+    icon: "info",
+    cls: "span-2",
+    body: settingsDetails("NightWatch · credits and build",
+      h("div", { class: "col gap-4" },
+        h("div", { class: "small", text: `NightWatch ${status.version || ""}`.trim() }),
+        h("div", { class: "tiny muted", text: "Created by wickedNull from DarkSec_LabZ" }),
+        h("div", { class: "tiny muted", text: "“When the Grid goes Dark, we will be there.”" }),
+        h("div", { class: "tiny dim", text: "Local-only build: operator data, maps and local models stay on this device." }))),
+  }));
 
   return () => {
     disposed = true;

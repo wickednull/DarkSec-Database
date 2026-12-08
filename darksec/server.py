@@ -5789,6 +5789,28 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 raise HTTPException(status_code=400, detail="Unknown tile source")
         return tilecache.cache_stats(source, wait=bool(wait))
 
+    @app.get("/api/map/cache/coverage")
+    def cache_coverage(lat_min: float, lon_min: float, lat_max: float, lon_max: float,
+                       z: int, source: str = tilecache.DEFAULT_SOURCE):
+        """Cached tiles inside a viewport at one zoom, for the coverage overlay."""
+        from . import tilecache
+        require(source in tilecache.TILE_SOURCES, "Unknown tile source", 400)
+        require(0 <= z <= 22, "Invalid zoom", 400)
+        require(-90 <= lat_min < lat_max <= 90, "Invalid latitude bounds", 400)
+        require(-180 <= lon_min <= 180 and -180 <= lon_max <= 180, "Invalid longitude bounds", 400)
+        est = tilecache.estimate_tiles(lat_min, lon_min, lat_max, lon_max, z, z, source)
+        total = int(est.get("total") or 0)
+        if total > 4000:
+            return {"z": z, "total": total, "cached": None, "pct": None,
+                    "truncated": True, "tiles": [], "source": source}
+        tiles = tilecache.tiles_in_bbox(lat_min, lon_min, lat_max, lon_max, z, z, source)
+        cached = [[t["x"], t["y"]] for t in tiles if t["cached"]]
+        return {
+            "z": z, "source": source, "total": len(tiles), "cached": len(cached),
+            "pct": round(100 * len(cached) / len(tiles), 1) if tiles else 0.0,
+            "truncated": False, "tiles": cached,
+        }
+
     @app.get("/api/map/cache/sources")
     def cache_sources():
         from . import tilecache

@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#030705">
-  <title>DarkSec // Phone GPS Uplink</title>
+  <title>NightWatch // Phone GPS Uplink</title>
   <style>
     :root {
       color-scheme: dark;
@@ -525,14 +525,14 @@
   </div>
 
   <div class="notice">
-    <b>LOCAL UPLINK.</b> Only share location with the DarkSec computer you chose.
+    <b>LOCAL UPLINK.</b> Only share location with the NightWatch computer you chose.
     Keep this page open — the session stays alive while this page is connected and
     stops when you leave, tap STOP, or the operator stops it. Each fresh fix is
     saved automatically as the desktop position. Nothing goes to a cloud relay.
   </div>
 
   <footer>
-    <span>DARKSEC // NIGHTWATCH</span>
+    <span>NIGHTWATCH // FIELD CONSOLE</span>
     <span class="ok">TLS LOCAL · NO CLOUD</span>
   </footer>
 </div>
@@ -712,7 +712,7 @@
   }
 
   startButton.addEventListener('click', async () => {
-    if (!token) { status('No pairing token. Open this page from a fresh DarkSec QR.', 'bad'); return; }
+    if (!token) { status('No pairing token. Open this page from a fresh NightWatch QR.', 'bad'); return; }
     if (!window.isSecureContext || !navigator.geolocation) {
       status('This connection is not a secure HTTPS context. Verify/accept the local certificate for the selected computer IP, then reload.', 'bad');
       return;
@@ -753,7 +753,7 @@
   });
 
   stopButton.addEventListener('click', () => stop(true));
-  if (!token) status('No pairing token. Open this page from a fresh DarkSec QR.', 'bad');
+  if (!token) status('No pairing token. Open this page from a fresh NightWatch QR.', 'bad');
   else if (!window.isSecureContext) status('Secure HTTPS connection required. Verify/accept the certificate for the selected computer IP.', 'bad');
   else status('Secure local session ready. Tap START GPS SHARING to grant location permission.');
 })();

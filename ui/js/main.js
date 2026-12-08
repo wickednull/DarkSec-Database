@@ -167,20 +167,20 @@ function showBootError(err) {
   bootEl.replaceChildren();
   bootEl.classList.add("boot-error-wrap");
   const box = h("div", { class: "boot-error" });
-  box.appendChild(h("div", { class: "boot-mark", text: "DS" }));
-  box.appendChild(h("div", { class: "boot-text", text: "DARKSEC NIGHTWATCH" }));
+  box.appendChild(h("div", { class: "boot-mark", text: "NW" }));
+  box.appendChild(h("div", { class: "boot-text", text: "NIGHTWATCH" }));
   box.appendChild(h("div", { class: "boot-motto" },
     "Preserving the code of humanity",
     h("br"),
     h("span", { text: "before the system wipes it clean." })));
   const msg = err.status === 401
-    ? "AUTHENTICATION REQUIRED — launch the console from the DarkSec application so a local session token is issued."
+    ? "AUTHENTICATION REQUIRED — launch the console from the NightWatch application so a local session token is issued."
     : (err.message || "The local field console failed to start.");
   box.appendChild(h("div", { class: "boot-error", text: msg }));
   if (err.status !== 401) {
     box.appendChild(h("div", { class: "tiny muted mt-10", text: "Start the backend with: python3 -m darksec --port 8765" }));
   }
-  box.appendChild(h("div", { class: "tiny muted mt-10", text: "If this is a fresh session, relaunch DarkSec and try again." }));
+  box.appendChild(h("div", { class: "tiny muted mt-10", text: "If this is a fresh session, relaunch NightWatch and try again." }));
   bootEl.appendChild(box);
 }
 
@@ -627,7 +627,7 @@ function authLost() {
     title: "Session authentication lost",
     narrow: true,
     body: h("div", { class: "col" },
-      h("p", { class: "small", text: "The local console token is no longer valid. Relaunch DarkSec NIGHTWATCH to issue a new localhost session." }),
+      h("p", { class: "small", text: "The local console token is no longer valid. Relaunch NIGHTWATCH to issue a new localhost session." }),
       h("div", { class: "callout danger small", text: "No data has been lost. The backend binds to 127.0.0.1 and requires a per-launch token." })),
     actions: [btn("RELOAD", { tone: "primary", onClick: () => location.reload() })],
   });
@@ -657,7 +657,7 @@ async function route() {
   }
   view.replaceChildren();
   store.setView(id);
-  document.title = `DARKSEC // ${routeDef.title}`;
+  document.title = `NIGHTWATCH // ${routeDef.title}`;
   document.querySelectorAll(".nav a").forEach((a) => {
     const isActive = a.dataset.nav === id;
     a.classList.toggle("active", isActive);
@@ -831,11 +831,11 @@ async function toggleScanlines() {
 async function printBrief() {
   try {
     const text = await api.text("/api/brief");
-    printText(text, "DARKSEC SITUATION REPORT");
+    printText(text, "NIGHTWATCH SITUATION REPORT");
   } catch (err) { toast(err.message || "Brief unavailable", "error"); }
 }
 
-export function printText(text, title = "DARKSEC") {
+export function printText(text, title = "NIGHTWATCH") {
   const win = window.open("", "_blank", "width=820,height=900");
   if (!win) { toast("Popup blocked — use download instead", "warn"); return; }
   const safe = String(text).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));

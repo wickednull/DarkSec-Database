@@ -825,7 +825,7 @@ export async function render(root, params = {}) {
     livePlay.disabled = true;
     liveStatus.textContent = "WEBSOCKET MISSING";
     liveWarning.textContent = wsInfo.hint
-      || "Live audio needs the 'websockets' Python package on the server. Run ./install.sh (or pip install websockets) and restart DarkSec.";
+      || "Live audio needs the 'websockets' Python package on the server. Run ./install.sh (or pip install websockets) and restart NightWatch.";
     liveWarning.style.display = "";
   }
   const liveModeRow = h("div", { class: "sdr-mode-row" });
@@ -1540,7 +1540,7 @@ export async function render(root, params = {}) {
         // The server refused the upgrade (usually a missing WebSocket backend).
         liveStatus.textContent = "WS UNSUPPORTED";
         liveWarning.textContent = wsInfo.hint
-          || "The server rejected the WebSocket upgrade. Install the 'websockets' package with ./install.sh (or pip install websockets), then restart DarkSec.";
+          || "The server rejected the WebSocket upgrade. Install the 'websockets' package with ./install.sh (or pip install websockets), then restart NightWatch.";
         liveWarning.style.display = "";
       }
       liveWs = null;
@@ -1833,7 +1833,7 @@ export async function render(root, params = {}) {
     h("div", { class: "form-grid" }, field("HOST", netHost), field("PORT", netPort)),
     h("div", { class: "row wrap mt-8" }, netProbe, netSave),
     netStatus,
-    h("div", { class: "tiny muted mt-6", text: "Connect DarkSec to a Raspberry Pi/uConsole or another host running rtl_tcp. Select “Network rtl_tcp” in Live audio or Capture after probing." }),
+    h("div", { class: "tiny muted mt-6", text: "Connect NightWatch to a Raspberry Pi/uConsole or another host running rtl_tcp. Select “Network rtl_tcp” in Live audio or Capture after probing." }),
   );
   paneNetwork.appendChild(panel({ title: "Network SDR", sub: "rtl_tcp client", icon: "network", body: netBody }));
 
@@ -1869,7 +1869,7 @@ export async function render(root, params = {}) {
       field("HF MODE", srvDirect)),
     h("div", { class: "row wrap mt-8" }, srvStart, srvStop),
     srvStatus,
-    h("div", { class: "tiny muted mt-6", text: "rtl_tcp has no authentication. Use only a trusted private LAN. Another DarkSec instance can connect from the Network SDR panel." }),
+    h("div", { class: "tiny muted mt-6", text: "rtl_tcp has no authentication. Use only a trusted private LAN. Another NightWatch instance can connect from the Network SDR panel." }),
   );
   paneNetwork.appendChild(panel({ title: "Share this SDR", sub: "rtl_tcp server", icon: "upload", body: srvBody }));
 
@@ -1923,7 +1923,7 @@ export async function render(root, params = {}) {
       sub: `${rec.loc || "public receiver"} · ${rec.band || ""} · ${tuned}`,
       wide: true, flush: true,
       body: h("div", { class: "sdr-websdr-body" },
-        mixed ? h("div", { class: "callout warn small", text: "This receiver is HTTP and DarkSec is HTTPS. The browser may block the embedded view; use OPEN EXTERNALLY if it stays blank." }) : null,
+        mixed ? h("div", { class: "callout warn small", text: "This receiver is HTTP and NightWatch is HTTPS. The browser may block the embedded view; use OPEN EXTERNALLY if it stays blank." }) : null,
         frame),
       actions: [
         btn("OPEN EXTERNALLY", { tone: "ghost", icon: "upload", onClick: () => window.open(tuned, "_blank", "noopener,noreferrer") }),
@@ -1991,7 +1991,7 @@ export async function render(root, params = {}) {
         btn("OPEN URL", { size: "sm", icon: "upload", onClick: () => openWebsdr({ url: wsCustom.value.trim() }) }))),
     wsStatus,
     h("div", { class: "scroll-y mt-8", style: { maxHeight: "46vh" } }, wsList),
-    h("div", { class: "tiny muted mt-8", text: "LISTEN opens the receiver's own web interface tuned to this frequency. DarkSec does not proxy or record public receivers; respect operator limits and terms." }),
+    h("div", { class: "tiny muted mt-8", text: "LISTEN opens the receiver's own web interface tuned to this frequency. NightWatch does not proxy or record public receivers; respect operator limits and terms." }),
   );
   paneWeb.appendChild(panel({ title: "WebSDR / remote receivers", sub: "No local radio required · opens in-app", icon: "globe", body: wsBody }));
   loadWebsdr(false);
@@ -2382,7 +2382,7 @@ export async function render(root, params = {}) {
     adsbTable.replaceChildren();
     const aircraft = data?.aircraft || [];
     if (!status.available) {
-      adsbTable.appendChild(emptyState("ADS-B feed unavailable", status.note || "Start the ADS-B receiver or point DarkSec at an existing feed.", "satellite"));
+      adsbTable.appendChild(emptyState("ADS-B feed unavailable", status.note || "Start the ADS-B receiver or point NightWatch at an existing feed.", "satellite"));
       return;
     }
     if (!aircraft.length) {

@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "DarkSec NIGHTWATCH",
-  "short_name": "NIGHTWATCH",
-  "description": "Offline-first field console for survival reference, maps, SDR, alerts and local intelligence.",
+  "name": "NightWatch — Field Console",
+  "short_name": "NightWatch",
+  "description": "NightWatch — offline-first field console for survival reference, maps, SDR, alerts and local intelligence.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

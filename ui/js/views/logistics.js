@@ -250,7 +250,7 @@ function tripSection(root, trips, waypoints) {
     { name: "checkin_interval_min", label: "Check-in interval", type: "select", options: intervalOptions, default: "60" },
     { name: "party_size", label: "Party size", type: "number", min: 1, max: 100, default: 1 },
     { name: "emergency_contact", label: "Off-site contact (name + phone)", wide: true,
-      hint: "Share the printed plan and overdue procedure with this person yourself; DarkSec does not contact them." },
+      hint: "Share the printed plan and overdue procedure with this person yourself; NightWatch does not contact them." },
     { name: "notes", label: "Plan / overdue action notes", type: "textarea", rows: 3, wide: true },
   ];
 
@@ -340,7 +340,7 @@ function tripSection(root, trips, waypoints) {
   async function cancelTrip(trip) {
     if (!(await confirmDialog({
       title: "Cancel trip monitoring",
-      message: `Cancel ${trip.name}? This stops overdue check-in warnings in DarkSec. Ensure your off-site contact knows the plan changed.`,
+      message: `Cancel ${trip.name}? This stops overdue check-in warnings in NightWatch. Ensure your off-site contact knows the plan changed.`,
       confirmText: "CANCEL TRIP", danger: true,
     }))) return;
     await tripAction(trip.id, "cancel", "Trip monitoring cancelled");
@@ -360,7 +360,7 @@ function printTrip(trip, start, end) {
     `DESTINATION: ${end ? `${end.name} (${fmt.coord(end.lat, end.lon, 6)})` : "not linked"}`,
     "", "ROUTE / CHECKPOINTS", trip.route || "(not recorded)",
     "", "NOTES / OVERDUE ACTION", trip.notes || "(not recorded)",
-    "", "This is a locally stored plan. DarkSec does not send check-ins, track this party, or notify the contact.",
+    "", "This is a locally stored plan. NightWatch does not send check-ins, track this party, or notify the contact.",
     "Give the contact this itinerary, route, expected return, check-in schedule and agreed overdue action before departure.",
     "Carry a paper map, compass, and a copy of this plan.",
   ];
@@ -616,14 +616,14 @@ async function restoreFromFile() {
 }
 
 function printManifest(backups) {
-  const lines = ["DARKSEC // OPERATOR BACKUP MANIFEST", `Generated ${new Date().toISOString()}`, ""];
+  const lines = ["NIGHTWATCH // OPERATOR BACKUP MANIFEST", `Generated ${new Date().toISOString()}`, ""];
   if (!backups.length) lines.push("No backups present.");
   for (const b of backups) lines.push(`${b.mtime}  ${String(b.bytes).padStart(10)}  ${b.name}`);
   const text = lines.join("\n");
   const win = window.open("", "_blank", "width=820,height=900");
   if (!win) { toast("Popup blocked — download instead", "warn"); downloadText("darksec-backup-manifest.txt", text); return; }
   const safe = text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-  win.document.write(`<!doctype html><title>DarkSec backup manifest</title><style>body{font:12px/1.55 monospace;white-space:pre-wrap;padding:24px}</style><pre>${safe}</pre>`);
+  win.document.write(`<!doctype html><title>NightWatch backup manifest</title><style>body{font:12px/1.55 monospace;white-space:pre-wrap;padding:24px}</style><pre>${safe}</pre>`);
   win.document.close();
   setTimeout(() => { try { win.focus(); win.print(); } catch {} }, 250);
 }

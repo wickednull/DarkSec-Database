@@ -459,7 +459,7 @@ async function showBrief() {
         const win = window.open("", "_blank", "width=820,height=900");
         if (!win) { toast("Popup blocked — use download", "warn"); return; }
         const safe = text.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-        win.document.write(`<!doctype html><title>DARKSEC SITREP</title><style>body{font:12px/1.55 "Courier New",monospace;color:#111;background:#fff;padding:24px;white-space:pre-wrap}h1{font:600 16px/1.3 monospace;letter-spacing:.14em;border-bottom:2px solid #111;padding-bottom:8px}</style><h1>DARKSEC // SITUATION REPORT</h1><pre>${safe}</pre>`);
+        win.document.write(`<!doctype html><title>NIGHTWATCH SITREP</title><style>body{font:12px/1.55 "Courier New",monospace;color:#111;background:#fff;padding:24px;white-space:pre-wrap}h1{font:600 16px/1.3 monospace;letter-spacing:.14em;border-bottom:2px solid #111;padding-bottom:8px}</style><h1>NIGHTWATCH // SITUATION REPORT</h1><pre>${safe}</pre>`);
         win.document.close();
         setTimeout(() => { win.focus(); win.print(); }, 250);
       } }),

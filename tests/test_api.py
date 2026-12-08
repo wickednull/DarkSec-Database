@@ -1742,3 +1742,29 @@ def test_phone_fix_auto_accept_updates_position(tmp_path):
         assert abs(db.all_settings()["lat"] - 39.7392) < 1e-9
     finally:
         db.close()
+
+
+def test_map_cache_coverage_reports_cached_tile(client, tmp_path, monkeypatch):
+    import math
+
+    from darksec import config, tilecache
+
+    monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
+    z, x, y = 12, 100, 200
+    n = 2 ** z
+    tile = tilecache.tile_path(z, x, y, "esri_imagery")
+    tile.parent.mkdir(parents=True, exist_ok=True)
+    tile.write_bytes(b"\xff\xd8\xff" + b"\x00" * 160)
+    lon0 = (x + 0.5) / n * 360 - 180
+    lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y + 0.5) / n))))
+    r = client.get("/api/map/cache/coverage", params={
+        "lat_min": lat - 0.002, "lat_max": lat + 0.002,
+        "lon_min": lon0 - 0.002, "lon_max": lon0 + 0.002,
+        "z": z, "source": "esri_imagery",
+    })
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["total"] == 1
+    assert out["cached"] == 1
+    assert out["pct"] == 100.0
+    assert out["tiles"] == [[x, y]]

@@ -127,7 +127,7 @@ async function request(path, opts = {}) {
   }
   if (res.status === 401) {
     window.dispatchEvent(new CustomEvent("darksec:auth"));
-    throw new ApiError("Session expired. Relaunch from the DarkSec application.", 401, null);
+    throw new ApiError("Session expired. Relaunch from the NightWatch application.", 401, null);
   }
   if (raw) {
     if (!res.ok) throw new ApiError(`Request failed (${res.status})`, res.status, null);

@@ -56,11 +56,11 @@ export async function render(root, params) {
   function printCurrentDoc() {
     if (activeTab === "manual") {
       const text = content.querySelector(".markdown")?.innerText || "";
-      printText(`DARKSEC MANUAL // ${currentDoc()?.title || "FIELD MANUAL"}`, text);
+      printText(`NIGHTWATCH MANUAL // ${currentDoc()?.title || "FIELD MANUAL"}`, text);
     } else if (activeTab === "reference") {
-      printText("DARKSEC // REFERENCE CARDS", cards.map((c) => `## ${c.title} [${c.category}]\n${c.body}`).join("\n\n"));
+      printText("NIGHTWATCH // REFERENCE CARDS", cards.map((c) => `## ${c.title} [${c.category}]\n${c.body}`).join("\n\n"));
     } else {
-      printText("DARKSEC // CHECKLISTS", (checklist.kits || []).map((kit) => {
+      printText("NIGHTWATCH // CHECKLISTS", (checklist.kits || []).map((kit) => {
         const lines = kit.items.map((it) => `[${stateFor(kit.id, it.id) ? "x" : " "}] ${it.text}`);
         return `## ${kit.name}\n${kit.description || ""}\n${lines.join("\n")}`;
       }).join("\n\n"));
@@ -254,7 +254,7 @@ export async function render(root, params) {
 
   function printKit(kit) {
     const lines = kit.items.map((it) => `[${stateFor(kit.id, it.id) ? "x" : " "}] ${it.critical ? "* " : "  "}${it.text}`);
-    printText(`DARKSEC // ${kit.name}`, `${kit.description || ""}\n\n${lines.join("\n")}`);
+    printText(`NIGHTWATCH // ${kit.name}`, `${kit.description || ""}\n\n${lines.join("\n")}`);
   }
 
   /* --------------------------------------------------------------- dispatch */
