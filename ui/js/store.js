@@ -1,4 +1,5 @@
 import { api } from "./api.js";
+import { setFormatPreferences } from "./components.js";
 
 class Store {
   constructor() {
@@ -33,6 +34,7 @@ class Store {
       const status = await api.get(`/api/status${force ? "?force=true" : ""}`);
       this.state.status = status;
       this.state.settings = { ...(this.state.settings || {}), ...(status.settings || {}) };
+      setFormatPreferences(this.state.settings);
       this.state.opsec = !!status.settings?.opsec_mode;
       this.state.lastRefresh = Date.now();
       this.emit("status");
@@ -47,6 +49,7 @@ class Store {
   async loadSettings() {
     const settings = await api.get("/api/settings");
     this.state.settings = { ...(this.state.settings || {}), ...settings };
+    setFormatPreferences(this.state.settings);
     this.emit("settings");
     return settings;
   }
@@ -54,6 +57,7 @@ class Store {
   async saveSettings(patch) {
     const settings = await api.put("/api/settings", patch);
     this.state.settings = { ...this.state.settings, ...settings };
+    setFormatPreferences(this.state.settings);
     this.state.opsec = !!settings.opsec_mode;
     this.emit("settings");
     return settings;
@@ -62,7 +66,10 @@ class Store {
   async loadDashboard() {
     const dash = await api.get("/api/dashboard");
     this.state.dashboard = dash;
-    if (dash.settings) this.state.settings = { ...(this.state.settings || {}), ...dash.settings };
+    if (dash.settings) {
+      this.state.settings = { ...(this.state.settings || {}), ...dash.settings };
+      setFormatPreferences(this.state.settings);
+    }
     this.emit("dashboard");
     return dash;
   }

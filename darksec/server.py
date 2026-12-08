@@ -3908,6 +3908,10 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                        "dem_encoding", "epoch", "position_source", "position_updated_at", "position_fix_at",
                        "ollama_base_url", "ollama_model", "assistant_keep_alive"):
                 value = str(value)[:500]
+            if key == "tile_source" and value not in tilecache.TILE_SOURCES:
+                # Legacy installs stored "local" (never a real provider). The
+                # map fell back silently; normalise it so the setting is honest.
+                value = tilecache.DEFAULT_SOURCE
             if key == "assistant_system_prompt":
                 value = str(value or "")[:8000]
             if key == "assistant_personalities":
@@ -5761,7 +5765,9 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         require(source in tilecache.TILE_SOURCES, "Unknown tile source", 400)
         require(-90 <= lat_min <= 90 and -90 <= lat_max <= 90, "Invalid latitude", 400)
         require(-180 <= lon_min <= 180 and -180 <= lon_max <= 180, "Invalid longitude", 400)
-        require(lat_min < lat_max and lon_min < lon_max, "Bounding box is inverted", 400)
+        # Longitude may legitimately wrap (179°E → 179°W) for packs on the date
+        # line; tilecache handles the wrap, so only latitude must be ordered.
+        require(lat_min < lat_max, "Bounding box is inverted", 400)
         require(0 <= zoom_min <= zoom_max <= tilecache.TILE_SOURCES[source]["max_zoom"],
                 "Invalid zoom range for this source", 400)
         include_labels = bool(body.get("include_labels"))

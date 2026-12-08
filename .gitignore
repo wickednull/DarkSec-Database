@@ -34,7 +34,6 @@ corrupted/
 *.cbz
 
 # Sensitive / local-only artifacts
-fielddata/
 *.db
 *.sqlite
 *.sqlite3
@@ -51,8 +50,6 @@ Books/
 
 # Misc local junk
 .directory
-__pycache__/
-.pytest_cache/
 
 # Local agent/AI instruction files — for our sessions only, never published
 AGENTS.md

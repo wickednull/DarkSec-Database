@@ -211,7 +211,7 @@ The same panel includes cache maintenance: total/per-source tile counts, free sp
 
 Nothing expires cached tiles automatically, and the tile downloader never deletes valid tiles. As a last resort only, `POST /api/map/cache/prune` with `{"zoom": N, "source": "<id>"}` removes cached files above zoom N for one source while keeping the regional zooms; it is deliberately not exposed as a button.
 
-Starting a pack closes the selection dialog and continues in the background. **Map → Downloads** shows live progress, throughput/ETA, counts, per-tile log with a copy button, and Pause/Cancel. A finished or failed pack also raises a toast from any other screen. The pack list survives restarts with RESUME and RETRY.
+Starting a pack closes the selection dialog and continues in the background. **Map → Downloads** shows live progress, throughput/ETA, counts, per-tile log (newest first) with a copy button, and Pause/Cancel. A finished or failed pack also raises a toast from any other screen. The pack list survives restarts with RESUME and RETRY.
 
 ### MBTiles and loose tiles
 

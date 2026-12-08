@@ -1636,3 +1636,39 @@ def test_map_cache_jobs_summary_has_no_logs(client):
         assert "id" in job and "state" in job
 
 
+
+
+def test_map_estimate_accepts_antimeridian_bbox(client):
+    out = client.post("/api/map/cache/estimate", json={
+        "lat_min": -17.0, "lat_max": -16.0, "lon_min": 179.0, "lon_max": -179.0,
+        "zoom_min": 4, "zoom_max": 4, "source": "esri_imagery",
+    }).json()
+    assert out["total"] == 2
+
+
+def test_map_download_accepts_antimeridian_bbox(client, monkeypatch):
+    from darksec import tilecache
+
+    started = {}
+
+    def fake_start(lat_min, lon_min, lat_max, lon_max, *args, **kwargs):
+        started["bbox"] = (lat_min, lon_min, lat_max, lon_max)
+        return {"id": "antimeridian-test", "state": "running", "total": 2,
+                "source": "esri_imagery"}
+
+    monkeypatch.setattr(tilecache, "start_download", fake_start)
+    r = client.post("/api/map/cache/download", json={
+        "lat_min": -17.0, "lat_max": -16.0, "lon_min": 179.0, "lon_max": -179.0,
+        "zoom_min": 4, "zoom_max": 4, "source": "esri_imagery",
+    })
+    assert r.status_code == 200, r.text
+    assert started["bbox"] == (-17.0, 179.0, -16.0, -179.0)
+    assert (r.json().get("estimate") or {}).get("total") == 2
+
+
+def test_settings_normalises_legacy_tile_source(client):
+    # Old installs defaulted to the non-existent provider id "local"; the map
+    # fell back silently. Saving settings should normalise it to a real source.
+    r = client.put("/api/settings", json={"tile_source": "local"})
+    assert r.status_code == 200
+    assert r.json()["tile_source"] == "esri_imagery"

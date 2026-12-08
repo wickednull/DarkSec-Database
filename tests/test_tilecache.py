@@ -799,3 +799,60 @@ def test_prune_cache_above_zoom_keeps_regional_tiles(tmp_path, monkeypatch):
     assert not other.exists()
     with pytest.raises(ValueError):
         tilecache.prune_cache_above(23)
+
+
+def test_antimeridian_bbox_wraps_instead_of_failing():
+    from darksec import tilecache
+
+    # 179°E → 179°W is two columns at z4 (x=15 then x=0), not an empty job.
+    tiles = tilecache.tiles_in_bbox(-17.0, 179.0, -16.0, -179.0, 4, 4, "esri_imagery")
+    assert sorted({t["x"] for t in tiles}) == [0, 15]
+    est = tilecache.estimate_tiles(-17.0, 179.0, -16.0, -179.0, 4, 4, "esri_imagery")
+    assert est["total"] == len(tiles) == 2
+
+    # A bbox ending exactly at 180° must stay inside the tile matrix.
+    edge = tilecache.tiles_in_bbox(-17.0, 179.9, -16.0, 180.0, 4, 4, "esri_imagery")
+    assert sorted({t["x"] for t in edge}) == [15]
+
+    # Ordinary west-of-the-date-line spans still count correctly.
+    west = tilecache.tiles_in_bbox(-17.0, -179.0, -16.0, -170.0, 6, 6, "esri_imagery")
+    assert sorted({t["x"] for t in west}) == [0, 1]
+    assert tilecache.estimate_tiles(-17.0, -179.0, -16.0, -170.0, 6, 6,
+                                    "esri_imagery")["total"] == len(west)
+
+
+def test_bulk_clear_and_verify_include_legacy_source_dirs(tmp_path, monkeypatch):
+    from darksec import config, tilecache
+
+    monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
+    legacy = tilecache.cache_root() / "custom_legacy" / "5" / "1" / "2.jpg"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(JPEG)
+    bad = tilecache.cache_root() / "custom_legacy" / "5" / "1" / "3.jpg"
+    bad.write_bytes(b"not an image")
+    known = tilecache.tile_path(5, 1, 2, "esri_imagery")
+    known.parent.mkdir(parents=True, exist_ok=True)
+    known.write_bytes(JPEG)
+
+    # "Verify all" must look at a legacy folder too, not just TILE_SOURCES.
+    result = tilecache.verify_cache(fix=True)
+    assert result["checked"] >= 2
+    assert result["removed"] >= 1
+    assert not bad.exists()
+
+    # "Clear all" must remove it, otherwise the stats panel keeps counting it.
+    out = tilecache.clear_cache()
+    assert out["removed"] >= 2
+    assert not legacy.exists()
+    assert not known.exists()
+
+
+def test_estimate_uses_source_specific_tile_sizes():
+    from darksec import tilecache
+
+    topo = tilecache.estimate_tiles(0.0, 0.0, 10.0, 10.0, 12, 12, "opentopomap")
+    dark = tilecache.estimate_tiles(0.0, 0.0, 10.0, 10.0, 12, 12, "carto_dark")
+    assert topo["total"] == dark["total"] > 4000  # approximate branch
+    assert topo["est_bytes"] > dark["est_bytes"] * 4
+    assert topo["est_mb"] == round(topo["est_bytes"] / (1024 * 1024), 1)
+    assert topo["sources"]["opentopomap"]["est_kb"] == tilecache.ESTIMATED_TILE_KB["opentopomap"]

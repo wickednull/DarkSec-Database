@@ -189,6 +189,7 @@ export async function render(root, params = {}) {
   let downloadJobsBox = null;
   let downloadJobsTimer = null;
   let downloadJobsHadRunning = false;
+  let downloadPointerDown = false;
   const downloadLogOpen = new Set();
   const downloadLogScroll = new Map();
   const jobRates = new Map();
@@ -519,6 +520,10 @@ export async function render(root, params = {}) {
   });
   side.appendChild(layersPanel);
   downloadJobsBox = h("div", { class: "col gap-6" }, h("div", { class: "tiny muted", text: "No active downloads." }));
+  const onDownloadPointerDown = () => { downloadPointerDown = true; };
+  const onDownloadPointerUp = () => { downloadPointerDown = false; };
+  downloadJobsBox.addEventListener("pointerdown", onDownloadPointerDown);
+  document.addEventListener("pointerup", onDownloadPointerUp, true);
   const downloadsPanel = panel({
     title: "Downloads", icon: "download",
     body: downloadJobsBox,
@@ -1024,7 +1029,13 @@ export async function render(root, params = {}) {
   }
 
   async function loadDownloadJobs() {
-    if (!downloadJobsBox) return;
+    if (!downloadJobsBox || document.hidden) return;
+    // Do not rebuild the cards under the operator's hand: a poll landing
+    // between mousedown and mouseup swallows the click, and a rebuild clears
+    // any text selection in an expanded log.
+    if (downloadPointerDown) return;
+    const sel = document.getSelection ? document.getSelection() : null;
+    if (sel && !sel.isCollapsed && downloadJobsBox.contains(sel.anchorNode)) return;
     try {
       const out = await api.get("/api/map/cache/jobs");
       const jobs = out.jobs || [];
@@ -1080,7 +1091,10 @@ export async function render(root, params = {}) {
           : job.pause_reason || "";
         const bar = h("div", { class: "progress-track" },
           h("div", { class: "bar", style: { width: `${pct}%` } }));
-        const logText = (job.log || []).map((line) =>
+        // Newest first: a long pack's log is read from the top, not scrolled to
+        // the bottom every time a line lands.
+        const logLines = [...(job.log || [])].reverse();
+        const logText = logLines.map((line) =>
           `${new Date(Number(line.ts) * 1000).toLocaleTimeString()}  ${line.message}`).join("\n");
         const logPre = h("pre", { class: "update-log", style: { margin: "6px 0 0", whiteSpace: "pre-wrap", maxHeight: "180px" }, text: logText || "No log entries." });
         logPre.addEventListener("scroll", () => downloadLogScroll.set(job.id, logPre.scrollTop));
@@ -1129,7 +1143,7 @@ export async function render(root, params = {}) {
             },
           },
             h("summary", { class: "row gap-6" },
-              h("span", { class: "tiny muted grow", text: `Log · ${job.log_lines ?? (job.log || []).length} line(s)` }),
+              h("span", { class: "tiny muted grow", text: `Log · ${job.log_lines ?? (job.log || []).length} line(s) · newest first` }),
               btn("COPY LOG", { size: "sm", tone: "ghost", onClick: (e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -1311,8 +1325,14 @@ export async function render(root, params = {}) {
       }).then((e) => {
         if (seq !== estimateSeq) return;
         lastEstimate = e;
-        const mb = (e.missing * 18 / 1024).toFixed(1);
-        const neededGb = (e.missing * 18) / (1024 * 1024);
+        // Source-specific averages from the backend; fall back to the old flat
+        // figure only for an older server.
+        const estBytes = Number.isFinite(Number(e.est_bytes))
+          ? Number(e.est_bytes) : e.missing * 18 * 1024;
+        const mb = estBytes / (1024 * 1024) < 1
+          ? (estBytes / 1024).toFixed(0) + " KB"
+          : (estBytes / (1024 * 1024)).toFixed(1) + " MB";
+        const neededGb = estBytes / (1024 ** 3);
         const noRoom = cacheTarget?.free_gb != null && neededGb > cacheTarget.free_gb;
         const labelBits = e.include_labels && e.sources
           ? Object.entries(e.sources).filter(([k]) => k.includes("labels"))
@@ -1321,7 +1341,7 @@ export async function render(root, params = {}) {
         const overLimit = e.over_limit === true || (e.limit > 0 && e.total > e.limit);
         estimateEl.textContent = `Zoom ${zMin}–${zMax} · ${e.total.toLocaleString()} tiles` +
           (labelBits ? ` (${labelBits.toLocaleString()} label)` : "") +
-          ` · ${e.missing.toLocaleString()} to fetch · ≈${mb} MB` +
+          ` · ${e.missing.toLocaleString()} to fetch · ≈${mb}` +
           (overLimit ? ` · OVER THE ${e.limit.toLocaleString()} TILE LIMIT — lower the max zoom,` +
             ` shrink the radius, or untick labels` : "") +
           (noRoom ? ` · NOT ENOUGH FREE SPACE (${cacheTarget.free_gb} GB free)` : "");
@@ -3161,6 +3181,7 @@ export async function render(root, params = {}) {
     if (movingTimer) clearInterval(movingTimer);
     if (movingPollTimer) clearInterval(movingPollTimer);
     if (downloadJobsTimer) clearInterval(downloadJobsTimer);
+    document.removeEventListener("pointerup", onDownloadPointerUp, true);
     if (alprFetchTimer) clearTimeout(alprFetchTimer);
     if (cacheRefreshTimer) clearTimeout(cacheRefreshTimer);
     clearTimeout(readoutTimer);

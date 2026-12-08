@@ -183,7 +183,7 @@ def default_settings() -> dict:
         "adsb_auto_start": False,
         "sdr_tx_enabled": False,
         "sdr_tx_attested": False,
-        "tile_source": "local",
+        "tile_source": "esri_imagery",
         "carto_api_key": "",
         "mbtiles_path": "",
         "dem_mbtiles_path": "",

@@ -360,12 +360,38 @@ async function toggleOpsec(value) {
 
 function toasts() {}
 
+let clockZoneCache = { tz: null, zone: "" };
+
+function settingTimeZone() {
+  const tz = String(store.settings?.timezone || "auto").trim() || "auto";
+  if (clockZoneCache.tz === tz) return clockZoneCache.zone;
+  let zone = "";
+  if (tz !== "auto") {
+    try {
+      new Intl.DateTimeFormat(undefined, { timeZone: tz });
+      zone = tz;
+    } catch {
+      zone = ""; // invalid IANA name: use the system zone
+    }
+  }
+  clockZoneCache = { tz, zone };
+  return zone;
+}
+
 function startClock() {
   const local = document.getElementById("clockLocal");
   const utc = document.getElementById("clockUtc");
   const tick = () => {
     const now = new Date();
-    if (local) local.textContent = now.toLocaleTimeString(undefined, { hour12: false });
+    const zone = settingTimeZone();
+    if (local) {
+      local.textContent = now.toLocaleTimeString(undefined, {
+        hour12: false, ...(zone ? { timeZone: zone } : {}),
+      });
+      if (local.parentElement) {
+        local.parentElement.title = zone ? `${zone} / UTC` : "Local / UTC";
+      }
+    }
     if (utc) utc.textContent = `UTC ${String(now.getUTCHours()).padStart(2, "0")}:${String(now.getUTCMinutes()).padStart(2, "0")}`;
     const epoch = document.getElementById("sbCoords");
     if (epoch) {

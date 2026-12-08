@@ -245,6 +245,37 @@ if [ "$DOCTOR_OK" -eq 0 ]; then
   echo "Install complete."
   echo "  Web:      ./launch-web.sh"
   echo "  Desktop:  ./launch-desktop.sh"
+
+  # Desktop menu entry. Point it at *this* checkout so the launcher can never
+  # drift to an old copy, and prefer the Electron shell when it installed.
+  if [ "$(id -u)" -ne 0 ]; then
+    if [ -x node_modules/.bin/electron ]; then
+      LAUNCHER="$PWD/launch-desktop.sh"
+    else
+      LAUNCHER="$PWD/launch-web.sh"
+    fi
+    DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+    if mkdir -p "$DESKTOP_DIR" 2>/dev/null; then
+      cat > "$DESKTOP_DIR/darksec-survival-db.desktop" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=DarkSec Survival Database
+Comment=Offline survival console
+Exec="$LAUNCHER"
+Path=$PWD
+Icon=$PWD/ui/img/app-icon-1024.png
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+EOF
+      chmod +x "$DESKTOP_DIR/darksec-survival-db.desktop" 2>/dev/null || true
+      if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
+      fi
+      echo "  Menu:     DarkSec Survival Database"
+    fi
+  fi
 else
   echo
   echo "Install finished, but some required tools are still missing (see above)." >&2

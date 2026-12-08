@@ -1210,15 +1210,23 @@ export async function render(root) {
   }
 
   function appendUpdateLog(lines) {
-    const start = Number(updateLog.dataset.count || 0);
-    for (let i = start; i < (lines || []).length; i++) {
-      const line = lines[i] || {};
-      updateLog.appendChild(h("div", { class: `update-log-line ${line.level || "info"}` },
+    const next = lines || [];
+    let start = Number(updateLog.dataset.count || 0);
+    // The backend trims its log buffer (600 lines, drops the oldest 200), so
+    // the index can move backwards. Rebuild instead of silently going stale.
+    if (start > next.length) {
+      updateLog.replaceChildren();
+      start = 0;
+    }
+    // Prepend in arrival order: the newest entry ends up at the top, so the
+    // operator never has to chase it down a scrollbar.
+    for (let i = start; i < next.length; i++) {
+      const line = next[i] || {};
+      updateLog.prepend(h("div", { class: `update-log-line ${line.level || "info"}` },
         h("span", { class: "ts", text: fmt.time(line.ts) }),
         h("span", { text: line.message || "" })));
     }
-    updateLog.dataset.count = String((lines || []).length);
-    updateLog.scrollTop = updateLog.scrollHeight;
+    updateLog.dataset.count = String(next.length);
   }
 
   function showUpdateJob(job) {

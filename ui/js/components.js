@@ -302,20 +302,63 @@ export function confirmDialog({ title = "Confirm action", message = "", confirmT
 }
 
 /* ------------------------------------------------------------------ format */
+/* Date/time prefs come from Settings but components.js cannot import the
+   store (api.js already imports components.js). The store pushes them here
+   whenever settings change; missing keys keep the current value. */
+const fmtPrefs = { date: "iso", zone: "" };
+
+export function setFormatPreferences(settings = {}) {
+  if (settings.date_format !== undefined) {
+    fmtPrefs.date = settings.date_format === "local" ? "local" : "iso";
+  }
+  if (settings.timezone !== undefined) {
+    const zone = String(settings.timezone || "auto").trim();
+    if (!zone || zone === "auto") {
+      fmtPrefs.zone = "";
+    } else {
+      try {
+        new Intl.DateTimeFormat(undefined, { timeZone: zone });
+        fmtPrefs.zone = zone;
+      } catch {
+        fmtPrefs.zone = ""; // invalid IANA name: fall back to the system zone
+      }
+    }
+  }
+}
+
+function zoneOption() {
+  return fmtPrefs.zone ? { timeZone: fmtPrefs.zone } : {};
+}
+
+function isoDate(d, withTime) {
+  const opts = { ...zoneOption(), year: "numeric", month: "2-digit", day: "2-digit" };
+  if (withTime) Object.assign(opts, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const parts = {};
+  for (const p of new Intl.DateTimeFormat("en-CA", opts).formatToParts(d)) parts[p.type] = p.value;
+  return withTime
+    ? `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`
+    : `${parts.year}-${parts.month}-${parts.day}`;
+}
+
 export const fmt = {
   date(value, withTime = true) {
     if (!value) return "—";
     const d = new Date(value);
     if (Number.isNaN(d.getTime())) return String(value);
+    if (fmtPrefs.date === "iso") return isoDate(d, withTime);
     const opts = withTime
-      ? { year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }
-      : { year: "numeric", month: "short", day: "2-digit" };
+      ? { ...zoneOption(), year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }
+      : { ...zoneOption(), year: "numeric", month: "short", day: "2-digit" };
     return d.toLocaleString(undefined, opts);
   },
   time(value) {
     if (!value) return "—";
     const d = new Date(value);
-    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    if (Number.isNaN(d.getTime())) return String(value);
+    return d.toLocaleTimeString(undefined, {
+      ...zoneOption(), hour: "2-digit", minute: "2-digit",
+      hour12: fmtPrefs.date === "local" ? undefined : false,
+    });
   },
   ago(value) {
     if (!value) return "never";

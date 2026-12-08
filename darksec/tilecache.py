@@ -136,6 +136,14 @@ TILE_SOURCES: dict[str, dict] = {
 }
 
 DEFAULT_SOURCE = "esri_imagery"
+# Typical bytes per tile used by the pre-download estimate (KB). Measured from
+# a mixed-zoom cache; only the dialog figure depends on it. PNG topo tiles are
+# several times larger than dark basemap tiles, so one flat number lied.
+ESTIMATED_TILE_KB = {
+    "esri_imagery": 12, "esri_street": 12, "carto_dark": 4,
+    "usgs_topo": 26, "usgs_imagery": 14, "opentopomap": 34,
+    "esri_labels_places": 2, "esri_labels_roads": 5, "osm": 10,
+}
 USER_AGENT = "DarkSec-FieldConsole/2.0 (offline survival map cache; +https://github.com/darksec)"
 REQUEST_TIMEOUT = 20
 MIN_REQUEST_INTERVAL = 0.12  # seconds between upstream requests
@@ -814,12 +822,35 @@ def label_sources_for(source: str) -> list[str]:
     return list(LABEL_SOURCES)
 
 
+def _lon_tile_range(lon_min: float, lon_max: float, z: int) -> tuple[int, int, int]:
+    """Tile x range for a longitude span, wrapped at the antimeridian.
+
+    Returns ``(x0, x1, n)``. ``x0 > x1`` means the span crosses ±180°: iterate
+    ``x0..n-1`` then ``0..x1``. The clamp keeps an exact 180° from producing the
+    out-of-range tile ``x = n``.
+    """
+    n = 1 << z
+    x0 = max(0, min(n - 1, lon_to_tile(lon_min, z)))
+    x1 = max(0, min(n - 1, lon_to_tile(lon_max, z)))
+    return x0, x1, n
+
+
+def _lon_tile_count(lon_min: float, lon_max: float, z: int) -> int:
+    x0, x1, n = _lon_tile_range(lon_min, lon_max, z)
+    return x1 - x0 + 1 if x0 <= x1 else (n - x0) + x1 + 1
+
+
 def tiles_in_bbox(lat_min, lon_min, lat_max, lon_max, zoom_min, zoom_max, source=DEFAULT_SOURCE):
     tiles = []
     for z in range(zoom_min, zoom_max + 1):
-        x0, x1 = lon_to_tile(lon_min, z), lon_to_tile(lon_max, z)
+        x0, x1, n = _lon_tile_range(lon_min, lon_max, z)
         y0, y1 = lat_to_tile(lat_max, z), lat_to_tile(lat_min, z)
-        for x in range(x0, x1 + 1):
+        if x0 <= x1:
+            x_range = range(x0, x1 + 1)
+        else:
+            # Date line: 179°E → 179°W is x0..n-1 followed by 0..x1.
+            x_range = list(range(x0, n)) + list(range(0, x1 + 1))
+        for x in x_range:
             for y in range(y0, y1 + 1):
                 tiles.append({"z": z, "x": x, "y": y, "cached": is_cached(z, x, y, source)})
     return tiles
@@ -831,11 +862,12 @@ def estimate_tiles(lat_min, lon_min, lat_max, lon_max, zoom_min, zoom_max,
     sources = [source] + (label_sources_for(source) if include_labels else [])
     missing = 0
     total = 0
+    estimated_bytes = 0
     per_source: dict[str, dict] = {}
     for src in sources:
         src_total = 0
         for z in range(zoom_min, zoom_max + 1):
-            nx = lon_to_tile(lon_max, z) - lon_to_tile(lon_min, z) + 1
+            nx = _lon_tile_count(lon_min, lon_max, z)
             ny = lat_to_tile(lat_min, z) - lat_to_tile(lat_max, z) + 1
             src_total += max(0, nx) * max(0, ny)
         # Exact cached count only when small enough to enumerate, else approximate.
@@ -845,12 +877,16 @@ def estimate_tiles(lat_min, lon_min, lat_max, lon_max, zoom_min, zoom_max,
                 if not t["cached"])
         else:
             src_missing = src_total
-        per_source[src] = {"total": src_total, "missing": src_missing}
+        est_kb = ESTIMATED_TILE_KB.get(src, 18)
+        per_source[src] = {"total": src_total, "missing": src_missing, "est_kb": est_kb}
         total += src_total
         missing += src_missing
+        estimated_bytes += src_missing * est_kb * 1024
     return {"total": total, "missing": missing, "source": source,
             "sources": per_source, "include_labels": bool(include_labels),
             "limit": MAX_DOWNLOAD_TILES, "over_limit": total > MAX_DOWNLOAD_TILES,
+            "est_bytes": int(estimated_bytes),
+            "est_mb": round(estimated_bytes / (1024 * 1024), 1),
             "zoom_range": [zoom_min, zoom_max]}
 
 
@@ -1287,7 +1323,7 @@ def job_summaries() -> list[dict]:
     _load_jobs()
     with _jobs_lock:
         jobs = list(_jobs.values())
-    jobs.sort(key=lambda job: (job.get("state") != "running",
+    jobs.sort(key=lambda job: (job.get("state") not in ("running", "paused"),
                                -(job.get("started") or 0)))
     return [{
         "id": job.get("id"),
@@ -1370,7 +1406,7 @@ def _run_job(job: dict) -> None:
     queued = 0
     for _src in sources:
         for z in range(int(zmin), int(zmax) + 1):
-            nx = lon_to_tile(bbox[3], z) - lon_to_tile(bbox[1], z) + 1
+            nx = _lon_tile_count(bbox[1], bbox[3], z)
             ny = lat_to_tile(bbox[0], z) - lat_to_tile(bbox[2], z) + 1
             queued += max(0, nx) * max(0, ny)
     job["total"] = queued
@@ -2047,11 +2083,27 @@ def cache_stats(source: Optional[str] = None, wait: bool = True) -> dict:
             _stats_refreshing.discard(key)
 
 
+def _cache_source_names() -> list[str]:
+    """Known providers plus any legacy/custom source folders on disk.
+
+    ``cache_stats`` already counts those folders, so bulk operations must
+    include them or "clear all" leaves tiles behind that the panel still shows.
+    """
+    names = list(TILE_SOURCES)
+    try:
+        for entry in os.scandir(cache_root()):
+            if entry.is_dir(follow_symlinks=False) and entry.name not in names:
+                names.append(entry.name)
+    except OSError:
+        pass
+    return names
+
+
 def clear_cache(source: Optional[str] = None) -> dict:
     """Delete cached tiles. source=None clears every source."""
     removed = 0
     freed = 0
-    targets = [source] if source else list(TILE_SOURCES)
+    targets = [source] if source else _cache_source_names()
     for src in targets:
         base = cache_root() / _safe(src)
         if not base.exists():
@@ -2090,7 +2142,7 @@ def prune_cache_above(zoom_max_keep: int, source: Optional[str] = None) -> dict:
         raise ValueError("Zoom must be between 0 and 22")
     removed = 0
     freed = 0
-    targets = [source] if source else list(TILE_SOURCES)
+    targets = [source] if source else _cache_source_names()
     for src in targets:
         base = cache_root() / _safe(src)
         if not base.exists():
@@ -2131,7 +2183,7 @@ def prune_cache_above(zoom_max_keep: int, source: Optional[str] = None) -> dict:
 
 def verify_cache(source: Optional[str] = None, fix: bool = True) -> dict:
     """Check every cached tile is a real image and optionally remove bad ones."""
-    targets = [source] if source else list(TILE_SOURCES)
+    targets = [source] if source else _cache_source_names()
     checked = invalid = removed = 0
     freed = 0
     details: list[str] = []
