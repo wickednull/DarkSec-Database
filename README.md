@@ -140,7 +140,7 @@ espeak-ng is formant synthesis, so it will always sound synthetic. Its **SYSTEM 
 
 **Piper (natural neural voices)** — NightWatch detects Piper automatically. **Auto** uses a browser voice when one is installed, otherwise Piper, then espeak-ng; choose **Piper neural** to force Piper even when the browser has voices.
 
-`./install.sh` now sets Piper up automatically: it creates an isolated environment in `~/.local/share/piper/venv`, links `~/.local/bin/piper`, and downloads the default **en_US-lessac-medium** voice into `~/.local/share/piper/voices`. If that download is unavailable (offline install), espeak-ng remains the fallback and the Voice panel shows the hint. Use `./install.sh --no-piper` to skip it, or set `PIPER_VOICE=en_GB-alba-medium` (any voice name) for a different default. The 60 MB voice download can take a while on slow links.
+`./install.sh` now sets Piper up automatically: it creates an isolated environment in `~/.local/share/piper/venv`, links `~/.local/bin/piper`, and downloads three voices into `~/.local/share/piper/voices`: **Lessac**, **Joe** (male) and **Danny** (male). If a download is unavailable (offline install), espeak-ng remains the fallback and the Voice panel shows the hint. Use `./install.sh --no-piper` to skip it. To choose voices, set `PIPER_VOICES_INSTALL="en_US-lessac-medium en_US-joe-medium"` or a single `PIPER_VOICE=en_GB-alba-medium`. Each voice is about 60 MB, so the default set is ~180 MB; low-bandwidth installs can trim the list. Joe/Danny/Lessac all appear in the **PIPER VOICE** picker, with Lessac remaining the default until you choose another.
 
 If you skipped or want more voices:
 

@@ -138,15 +138,41 @@ PY
   fi
 }
 
+download_piper_voice() {
+  local root="$1" base="$2" voice="$3"
+  local locale rest quality name lang url ext target
+  # en_US-lessac-medium -> en/en_US/lessac/medium/en_US-lessac-medium.onnx
+  locale="${voice%%-*}"
+  rest="${voice#*-}"
+  quality="${rest##*-}"
+  name="${rest%-*}"
+  lang="${locale%%_*}"
+  url="$base/$lang/$locale/$name/$quality/$voice"
+  for ext in .onnx .onnx.json; do
+    target="$root/voices/$voice$ext"
+    if [ -s "$target" ] && { [ "$ext" = ".onnx.json" ] || [ "$(wc -c <"$target" 2>/dev/null || echo 0)" -gt 1000000 ]; }; then
+      echo "  Voice file present: $(basename "$target")"
+      continue
+    fi
+    echo "  Downloading $(basename "$target")…"
+    if ! fetch_url "$url$ext" "$target.tmp"; then
+      rm -f "$target.tmp"
+      echo "  Piper: voice download failed for $voice (offline?)." >&2
+      return 1
+    fi
+    mv "$target.tmp" "$target"
+  done
+}
+
 install_piper() {
   local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
   local bin_home="${XDG_BIN_HOME:-$HOME/.local/bin}"
   local root="$data_home/piper"
-  local voice="${PIPER_VOICE:-en_US-lessac-medium}"
+  local voices="${PIPER_VOICE:-${PIPER_VOICES_INSTALL:-en_US-lessac-medium en_US-joe-medium en_US-danny-low}}"
   local base="${PIPER_VOICE_BASE:-https://huggingface.co/rhasspy/piper-voices/resolve/main}"
-  local locale rest quality name lang url
+  local voice failed=0
   echo
-  echo "Setting up optional Piper neural TTS (voice: $voice)"
+  echo "Setting up optional Piper neural TTS (voices: $voices)"
   mkdir -p "$root/voices" "$bin_home" 2>/dev/null || true
 
   # Keep Piper in its own venv; it pulls onnxruntime and should not be mixed
@@ -179,30 +205,16 @@ EOF
     chmod +x "$bin_home/piper" 2>/dev/null || true
   fi
 
-  # en_US-lessac-medium -> en/en_US/lessac/medium/en_US-lessac-medium.onnx
-  locale="${voice%%-*}"
-  rest="${voice#*-}"
-  quality="${rest##*-}"
-  name="${rest%-*}"
-  lang="${locale%%_*}"
-  url="$base/$lang/$locale/$name/$quality/$voice"
-  for ext in .onnx .onnx.json; do
-    local target="$root/voices/$voice$ext"
-    if [ -s "$target" ] && { [ "$ext" = ".onnx.json" ] || [ "$(wc -c <"$target" 2>/dev/null || echo 0)" -gt 1000000 ]; }; then
-      echo "  Voice file present: $(basename "$target")"
-      continue
-    fi
-    echo "  Downloading $(basename "$target")…"
-    if ! fetch_url "$url$ext" "$target.tmp"; then
-      rm -f "$target.tmp"
-      echo "  Piper: voice download failed (offline?). Install a voice manually; espeak-ng remains available." >&2
-      return 1
-    fi
-    mv "$target.tmp" "$target"
+  for voice in $voices; do
+    download_piper_voice "$root" "$base" "$voice" || failed=1
   done
   echo "  Piper ready: $bin_home/piper"
-  echo "  Voice:      $root/voices/$voice.onnx"
-  echo "  (Set PIPER_VOICE=other-voice to install a different voice.)"
+  echo "  Voices:      $root/voices"
+  if [ "$failed" -ne 0 ]; then
+    echo "  Some Piper voices could not be downloaded; espeak-ng remains available." >&2
+    return 1
+  fi
+  echo "  (Set PIPER_VOICE=name or PIPER_VOICES_INSTALL=\"name1 name2\" to choose voices.)"
 }
 
 if [ -n "$PM" ]; then

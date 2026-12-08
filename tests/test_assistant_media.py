@@ -229,6 +229,17 @@ def test_tts_synthesize_uses_piper(tmp_path, monkeypatch):
     assert argv[argv.index("--length_scale") + 1] == "1.000"
 
 
+def test_piper_default_prefers_lessac_and_lists_male_voices():
+    voices = [
+        {"id": "en_US-danny-low", "name": "Danny (en_US, low)", "language": "en_US"},
+        {"id": "en_US-joe-medium", "name": "Joe (en_US, medium)", "language": "en_US"},
+        {"id": "en_US-lessac-medium", "name": "Lessac (en_US, medium)", "language": "en_US"},
+    ]
+    assert assistant._piper_voice_for(None, voices)["id"] == "en_US-lessac-medium"
+    assert assistant._piper_voice_for("en_US-joe-medium", voices)["id"] == "en_US-joe-medium"
+    assert assistant._piper_voice_for("en_US-danny-low", voices)["id"] == "en_US-danny-low"
+
+
 def test_tts_status_reports_piper(monkeypatch):
     monkeypatch.setattr(assistant, "_tts_engine", lambda: (None, None))
     monkeypatch.setattr(assistant, "_piper_command", lambda: ["/usr/bin/piper"])

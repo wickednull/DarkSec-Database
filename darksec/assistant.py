@@ -401,8 +401,9 @@ def _piper_voice_for(voice: str | None, voices: list[dict]) -> dict | None:
         for item in voices:
             if item["id"] == wanted or item["id"].lower() == wanted.lower():
                 return item
+    preferred = next((v for v in voices if v["id"] == "en_US-lessac-medium"), None)
     english = [v for v in voices if str(v["language"]).lower().startswith("en")]
-    return (english or voices or [None])[0]
+    return preferred or (english or voices or [None])[0]
 
 
 def _piper_synthesize(text: str, record: dict, rate: float | None,

@@ -1029,9 +1029,11 @@ export async function render(root) {
     ...(piperReady ? [{ value: "piper", label: "Piper neural (local)" }] : []),
     { value: "system", label: "espeak-ng (system)" },
   ], enginePref);
-  let piperVoicePref = prefGet("darksec.assistant.piperVoice", piperVoices[0]?.id || "");
+  const preferredPiper = piperVoices.find(v => v.id === "en_US-lessac-medium")?.id
+    || piperVoices[0]?.id || "";
+  let piperVoicePref = prefGet("darksec.assistant.piperVoice", preferredPiper);
   if (!piperVoices.some(v => v.id === piperVoicePref)) {
-    piperVoicePref = piperVoices[0]?.id || "";
+    piperVoicePref = preferredPiper;
     prefSet("darksec.assistant.piperVoice", piperVoicePref);
   }
   const piperVoiceSel = select(
