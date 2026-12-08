@@ -25,6 +25,7 @@ import secrets
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import zipfile
@@ -2712,6 +2713,35 @@ def assistant_tool_preflight(d: Database, v):
 # App factory
 # --------------------------------------------------------------------------
 
+def _startup_log(stage: str, started_at: float, detail: str = "") -> None:
+    """Record startup phase timings for slow-device diagnosis (Pi/CM4)."""
+    elapsed_ms = int((time.monotonic() - started_at) * 1000)
+    line = f"{utcnow()} {stage} {elapsed_ms}ms{(' ' + detail) if detail else ''}"
+    try:
+        print(f"[startup] {line}", file=sys.stderr, flush=True)
+    except Exception:
+        pass
+    try:
+        path = config.LOG_DIR / "startup.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except Exception:
+        pass
+
+
+def _repair_fts_in_background(db_path: str) -> None:
+    """Rebuild a drifted library FTS index on its own connection."""
+    try:
+        repair = Database(db_path)
+        try:
+            repair.rebuild_fts()
+        finally:
+            repair.close()
+    except Exception:
+        pass
+
+
 def _server_ready(port: int, use_https: bool = False, timeout: float = 60.0) -> bool:
     import ssl
     import time
@@ -2734,10 +2764,13 @@ def _server_ready(port: int, use_https: bool = False, timeout: float = 60.0) -> 
 
 
 def _announce_when_ready(port: int, token: str, handshake: bool, browser_url: str,
-                         use_https: bool = False) -> None:
+                         use_https: bool = False, started_at: float | None = None) -> None:
     if not _server_ready(port, use_https=use_https):
-        print("DarkSec: server did not become ready before the startup timeout.", flush=True)
+        print("NightWatch: server did not become ready before the startup timeout.",
+              file=sys.stderr, flush=True)
         return
+    if started_at is not None:
+        _startup_log("http-ready", started_at)
     if handshake:
         print(json.dumps({"ready": True, "app": APP_NAME, "version": __version__,
                           "port": port, "token": token}), flush=True)
@@ -2947,7 +2980,21 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        started_at = time.monotonic()
+        will_index = not no_index and not os.environ.get("DARKSEC_NO_INDEX")
+        try:
+            # Fresh timing file per run; the operator can share it if a device
+            # is still slow to start.
+            (config.LOG_DIR / "startup.log").write_text("", encoding="utf-8")
+        except Exception:
+            pass
+        _startup_log("begin", started_at)
         db = Database()
+        _startup_log("database", started_at)
+        if getattr(db, "fts_needs_rebuild", False) and not will_index:
+            threading.Thread(target=_repair_fts_in_background, args=(db.path,),
+                             name="darksec-fts-repair", daemon=True).start()
+            _startup_log("fts-repair-queued", started_at)
         app.state.db = db
         app.state.vault = Vault(db)
         app.state.started = utcnow()
@@ -2976,19 +3023,22 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                     app.state.allowed_hosts.add(lm.ip)
                 if lm.ip and lm.port:
                     app.state.allowed_origins.add(f"{lm.scheme}://{lm.ip}:{lm.port}")
+        _startup_log("lan", started_at)
         app.state.sweep_active = False
         db.audit("APP_START", f"port={port} version={__version__}")
         if not os.environ.get("DARKSEC_NO_SYNC"):
             autosync.engine.start(db)
-        if not no_index and not os.environ.get("DARKSEC_NO_INDEX"):
+        _startup_log("autosync", started_at)
+        if will_index:
             try:
-                # Always reconcile metadata (fast) so PDFs added to the library
-                # folders show up without a manual reindex; deep text extraction
-                # only runs for documents that are not yet indexed.
+                # Always reconcile metadata so PDFs added to the library folders
+                # show up without a manual reindex; the scan and any text
+                # extraction run in a background thread, never in startup.
                 library.start_index(deep=bool(db.get_setting("auto_deep_index", True)), force=False)
                 db.audit("INDEX_AUTO", "Background library index started")
             except Exception as exc:
                 db.audit("INDEX_AUTO_FAIL", str(exc)[:300])
+            _startup_log("index-started", started_at)
         if handshake or open_browser:
             if lan:
                 browser_host = lan_ip or "127.0.0.1"
@@ -2999,13 +3049,14 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             threading.Thread(
                 target=_announce_when_ready,
                 args=(port, token, handshake, browser_url if open_browser else "",
-                      bool(lan)),
+                      bool(lan), started_at),
                 name="darksec-ready-announcer",
                 daemon=True,
             ).start()
         catalog_task = None
         if not os.environ.get("DARKSEC_NO_CATALOG_AUTOSYNC"):
             catalog_task = asyncio.create_task(_catalog_auto_refresh_loop(app))
+        _startup_log("lifespan-ready", started_at)
         yield
         try:
             if catalog_task:

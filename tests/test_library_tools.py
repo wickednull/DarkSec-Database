@@ -1,6 +1,8 @@
 """Document-library extraction and OCR fallbacks."""
 from __future__ import annotations
 
+import threading
+import time
 from pathlib import Path
 
 from darksec import assistant, library, server
@@ -13,6 +15,146 @@ def _make_doc(db: Database, path: Path, name: str = "SCAN.pdf") -> int:
         "rel_path": str(path), "size": path.stat().st_size, "mtime": path.stat().st_mtime,
         "pages": None, "chars": 0, "text": "", "text_ts": None,
     })
+
+
+def test_scan_files_prunes_tile_and_cache_trees(tmp_path, monkeypatch):
+    """Tile caches are not documents and must never be walked for indexing.
+
+    The maps root contains the bulk of the install's files; walking it used to
+    delay the HTTP listener by minutes on an SD card.
+    """
+    root = tmp_path / "library"
+    (root / "keep").mkdir(parents=True)
+    (root / "keep" / "manual.pdf").write_bytes(b"%PDF-1.4 placeholder")
+    (root / "notes.txt").write_text("field notes")
+    for heavy in ("tiles/1/2/3.png", "cache/x/y.png", "vector/world.pmtiles"):
+        path = root / heavy
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x")
+    # Even a document-looking file inside a tile tree is not a library doc.
+    (root / "tiles" / "hidden.pdf").write_bytes(b"%PDF-1.4")
+    monkeypatch.setattr(library, "library_roots", lambda: [root])
+
+    names = {doc["name"] for doc in library.scan_files()}
+    assert names == {"manual.pdf", "notes.txt"}
+
+
+def test_start_index_scans_in_background(monkeypatch):
+    reached = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def fake_scan():
+        reached.set()
+        release.wait(5)
+        return []
+
+    class DummyDb:
+        def close(self):
+            pass
+
+    def fake_index_worker(db, docs, deep, force):
+        library._set_job(running=False, finished=library.utcnow(), message="complete")
+        finished.set()
+
+    monkeypatch.setattr(library, "scan_files", fake_scan)
+    monkeypatch.setattr(library, "Database", lambda *a, **k: DummyDb())
+    monkeypatch.setattr(library, "_index_worker", fake_index_worker)
+    library._set_job(running=False)
+    try:
+        started = time.monotonic()
+        state = library.start_index(deep=False)
+        elapsed = time.monotonic() - started
+        assert state["running"] is True
+        assert state["total"] == 0
+        assert elapsed < 0.5, "start_index must not wait for the filesystem scan"
+        assert reached.wait(2)
+        release.set()
+        assert finished.wait(3)
+    finally:
+        release.set()
+        library._set_job(running=False, message="idle")
+
+
+def _doc_for(path: Path, rel: str | None = None) -> dict:
+    stat = path.stat()
+    return {"path": str(path), "rel_path": rel or path.name, "name": path.name,
+            "category": "MANUALS", "size": stat.st_size, "mtime": stat.st_mtime,
+            "ext": path.suffix.lower()}
+
+
+def test_upsert_meta_skips_unchanged_documents(tmp_path):
+    """An unchanged document must not rewrite its FTS row on every launch."""
+    db = Database(str(tmp_path / "index.db"))
+    try:
+        pdf = tmp_path / "book.pdf"
+        pdf.write_bytes(b"%PDF-1.4" + b"x" * 100)
+        doc = _doc_for(pdf)
+        doc_id, needs = library._upsert_meta(db, doc)
+        assert needs is True
+        db.update("library_docs", doc_id,
+                  {"text": "indexed body", "chars": 12, "text_ts": library.utcnow()})
+        db.fts_upsert(doc_id, doc["name"], doc["rel_path"], doc["category"], "indexed body")
+
+        writes: list[str] = []
+        real_update = db.update
+        real_upsert = db.fts_upsert
+        real_meta = db.fts_update_meta
+        db.update = lambda *a, **k: writes.append("update") or real_update(*a, **k)
+        db.fts_upsert = lambda *a, **k: writes.append("fts_upsert") or real_upsert(*a, **k)
+        db.fts_update_meta = lambda *a, **k: writes.append("fts_meta") or real_meta(*a, **k)
+
+        same_id, needs_again = library._upsert_meta(db, doc)
+        assert same_id == doc_id
+        assert needs_again is False
+        assert writes == []
+    finally:
+        db.close()
+
+
+def test_upsert_meta_reindexes_changed_documents(tmp_path):
+    db = Database(str(tmp_path / "index.db"))
+    try:
+        pdf = tmp_path / "book.pdf"
+        pdf.write_bytes(b"%PDF-1.4" + b"x" * 100)
+        doc = _doc_for(pdf)
+        doc_id, _ = library._upsert_meta(db, doc)
+        db.update("library_docs", doc_id,
+                  {"text": "indexed body", "chars": 12, "text_ts": library.utcnow()})
+        db.fts_upsert(doc_id, doc["name"], doc["rel_path"], doc["category"], "indexed body")
+
+        changed = dict(doc, mtime=doc["mtime"] + 5)
+        _, needs = library._upsert_meta(db, changed)
+        assert needs is True
+        row = db.one("SELECT chars,text_ts FROM library_docs WHERE id=?", (doc_id,))
+        assert row["chars"] == 0 and row["text_ts"] is None
+        fts = db.one("SELECT text FROM library_fts WHERE rowid=?", (doc_id,))
+        assert fts["text"] == ""
+    finally:
+        db.close()
+
+
+def test_database_open_does_not_rebuild_fts(tmp_path):
+    """A drifted index is flagged for background repair, not rebuilt on open."""
+    path = tmp_path / "repair.db"
+    db = Database(str(path))
+    try:
+        db.execute("INSERT INTO library_docs(path,name,category) VALUES('p','n','C')")
+    finally:
+        db.close()
+    reopened = Database(str(path))
+    try:
+        assert reopened.fts_needs_rebuild is True
+        assert reopened.one("SELECT count(*) c FROM library_fts")["c"] == 0
+        reopened.rebuild_fts()
+        assert reopened.one("SELECT count(*) c FROM library_fts")["c"] == 1
+        repaired = Database(str(path))
+        try:
+            assert repaired.fts_needs_rebuild is False
+        finally:
+            repaired.close()
+    finally:
+        reopened.close()
 
 
 def test_extraction_tools_reports_expected_keys():
@@ -123,3 +265,24 @@ def test_library_context_handles_rows_without_text(tmp_path, monkeypatch):
 
     assert "SCANNED MANUAL.pdf" in context
     assert "get_library_document" in context
+
+
+def test_index_reuses_row_when_usb_mount_path_changes(tmp_path):
+    """A portable data folder must not duplicate the index on every machine."""
+    db = Database(str(tmp_path / "darksec.db"))
+    doc = {
+        "path": "/media/one/3A1D/DarkSec/app/manuals/water.pdf",
+        "rel_path": "manuals/water.pdf",
+        "name": "water.pdf",
+        "category": "MANUALS",
+        "size": 1234,
+        "mtime": 1_700_000_000.0,
+        "ext": ".pdf",
+    }
+    doc_id, _ = library._upsert_meta(db, doc)
+    moved = dict(doc, path="E:/DarkSec/app/manuals/water.pdf")
+    moved_id, _ = library._upsert_meta(db, moved)
+
+    assert moved_id == doc_id
+    assert db.one("SELECT count(*) AS n FROM library_docs")["n"] == 1
+    assert db.one("SELECT path FROM library_docs WHERE id=?", (doc_id,))["path"] == moved["path"]

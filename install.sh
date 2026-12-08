@@ -70,7 +70,7 @@ fi
 INSTALL_LOG="${TMPDIR:-/tmp}/darksec-install.log"
 : > "$INSTALL_LOG" 2>/dev/null || INSTALL_LOG="/tmp/darksec-install.log"
 
-echo "DarkSec installer"
+echo "NightWatch installer"
 echo "Package manager: ${PM:-not detected}"
 echo "Log: $INSTALL_LOG"
 echo
@@ -260,8 +260,8 @@ if [ "$DOCTOR_OK" -eq 0 ]; then
 [Desktop Entry]
 Version=1.0
 Type=Application
-Name=DarkSec Survival Database
-Comment=Offline survival console
+Name=NightWatch
+Comment=Offline-first field console
 Exec="$LAUNCHER"
 Path=$PWD
 Icon=$PWD/ui/img/app-icon-1024.png
@@ -273,7 +273,7 @@ EOF
       if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
       fi
-      echo "  Menu:     DarkSec Survival Database"
+      echo "  Menu:     NightWatch"
     fi
   fi
 else

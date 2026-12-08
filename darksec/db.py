@@ -483,7 +483,12 @@ class Database:
         self._seed()
         self._migrate()
         self._ensure_indexes()
-        self._fts_rebuild_if_needed()
+        # Opening a database must stay cheap. A transient FTS/doc count
+        # mismatch during a background index used to trigger a full FTS
+        # rebuild on every new connection, which could stall startup for
+        # minutes on a Pi. Flag it instead; the server repairs it in the
+        # background once.
+        self.fts_needs_rebuild = self._fts_needs_rebuild()
 
     # ------------------------------------------------------------------ core
     def executescript(self, sql: str) -> None:
@@ -789,35 +794,51 @@ class Database:
 
     # ------------------------------------------------------------------ seed
     def _seed(self) -> None:
-        if self.one("SELECT 1 FROM meta WHERE key='seeded'") is None:
-            for fid, name, url, kind in FEED_SEED:
-                self.execute(
-                    "INSERT OR IGNORE INTO feeds(id,name,url,kind,status) VALUES(?,?,?,?,'NEVER')",
-                    (fid, name, url, kind),
+        """Add missing feeds/settings/meta rows in one write transaction.
+
+        This runs on every connection open. Committing each of the ~40 feed
+        seeds and ~100 defaults individually meant hundreds of fsyncs per
+        connection on an SD card, which dominated startup on a Pi.
+        """
+        feed_ids = {r["id"] for r in self.query("SELECT id FROM feeds")}
+        missing_feeds = [f for f in FEED_SEED if f[0] not in feed_ids]
+        setting_keys = {r["key"] for r in self.query("SELECT key FROM settings")}
+        missing_settings = [
+            (key, json.dumps(value, ensure_ascii=False))
+            for key, value in config.default_settings().items()
+            if key not in setting_keys
+        ]
+        meta_keys = {r["key"] for r in self.query("SELECT key FROM meta")}
+        stamp = utcnow()
+        with self.transaction() as conn:
+            if missing_feeds:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO feeds(id,name,url,kind,status) "
+                    "VALUES(?,?,?,?,'NEVER')", missing_feeds,
                 )
-            self.execute("INSERT INTO meta(key,value) VALUES('seeded',?)", (utcnow(),))
-            self.execute("INSERT INTO meta(key,value) VALUES('created',?)", (utcnow(),))
-        # New feed definitions ship with the app; add any that an existing
-        # install does not have yet without touching operator data.
-        for fid, name, url, kind in FEED_SEED:
-            self.execute(
-                "INSERT OR IGNORE INTO feeds(id,name,url,kind,status) VALUES(?,?,?,?,'NEVER')",
-                (fid, name, url, kind),
-            )
-        # settings defaults only; never overwrite operator choices
-        for key, value in config.default_settings().items():
-            if self.one("SELECT 1 FROM settings WHERE key=?", (key,)) is None:
-                self.set_setting(key, value)
-        if self.one("SELECT 1 FROM meta WHERE key='epoch'") is None:
-            self.execute("INSERT INTO meta(key,value) VALUES('epoch',?)", (utcnow(),))
-        self.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('instance','" + str(time.time()) + "')")
+            if missing_settings:
+                conn.executemany(
+                    "INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
+                    missing_settings,
+                )
+            if "seeded" not in meta_keys:
+                conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('seeded',?)", (stamp,))
+            if "created" not in meta_keys:
+                conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('created',?)", (stamp,))
+            if "epoch" not in meta_keys:
+                conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('epoch',?)", (stamp,))
+            if "instance" not in meta_keys:
+                conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES('instance',?)",
+                             (str(time.time()),))
 
     # ------------------------------------------------------------------ fts
-    def _fts_rebuild_if_needed(self) -> None:
-        row = self.one("SELECT count(*) c FROM library_docs")
-        fts = self.one("SELECT count(*) c FROM library_fts")
-        if row and fts and row["c"] != fts["c"]:
-            self.rebuild_fts()
+    def _fts_needs_rebuild(self) -> bool:
+        try:
+            docs = self.one("SELECT count(*) c FROM library_docs")
+            fts = self.one("SELECT count(*) c FROM library_fts")
+        except sqlite3.Error:
+            return False
+        return bool(docs and fts and int(docs["c"]) != int(fts["c"]))
 
     def rebuild_fts(self) -> None:
         with self._lock:
@@ -834,6 +855,15 @@ class Database:
             self.conn.execute(
                 "INSERT INTO library_fts(rowid,name,path,category,text) VALUES(?,?,?,?,?)",
                 (doc_id, name, path, category, text),
+            )
+            self.conn.commit()
+
+    def fts_update_meta(self, doc_id: int, name: str, path: str, category: str) -> None:
+        """Update only the searchable labels; the extracted text is unchanged."""
+        with self._lock:
+            self.conn.execute(
+                "UPDATE library_fts SET name=?, path=?, category=? WHERE rowid=?",
+                (name, path, category, doc_id),
             )
             self.conn.commit()
 

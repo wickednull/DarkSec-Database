@@ -1,7 +1,7 @@
 {
   "name": "darksec-nightwatch",
   "version": "2.0.0",
-  "description": "DarkSec NIGHTWATCH — offline-first survival field console with document library, SDR, navigation and medical tools.",
+  "description": "NightWatch — offline-first survival field console with document library, SDR, navigation and medical tools.",
   "main": "main.js",
   "private": true,
   "scripts": {
@@ -20,7 +20,7 @@
     "field-manual",
     "electron"
   ],
-  "author": "DarkSec",
+  "author": "wickedNull (DarkSec_LabZ)",
   "license": "ISC",
   "devDependencies": {
     "electron": "^38.2.2",
@@ -28,7 +28,7 @@
   },
   "build": {
     "appId": "com.darksec.nightwatch",
-    "productName": "DarkSec NIGHTWATCH",
+    "productName": "NightWatch",
     "asar": false,
     "files": [
       "main.js",

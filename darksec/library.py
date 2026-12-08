@@ -65,39 +65,61 @@ def _category(path: Path, root: Path) -> str:
     return root.name.upper().replace("_", " ")
 
 
+# Directories that never contain documents. The maps root holds the bulk of
+# the install's file count (tile caches can be hundreds of thousands of PNGs);
+# walking them used to take minutes on an SD card before the server even
+# listened. Only subdirectories are pruned, so a library root that is itself
+# named "cache" or "tiles" still works.
+SCAN_SKIP_DIRS = {
+    "tiles", "tilecache", "cache", ".cache",
+    ".git", ".hg", ".svn", "node_modules", "__pycache__",
+    ".venv", "venv", "build", "dist", "fielddata", "recordings",
+}
+
+
 def scan_files() -> list[dict]:
     docs = []
     seen = set()
+    maps_root = config.MAP_TILE_DIR.parent
     for root in library_roots():
-        for path in root.rglob("*"):
-            if not path.is_file() or path.suffix.lower() not in config.DOC_EXTENSIONS:
-                continue
-            if path.name.lower() in ("index.html", "index.htm"):
-                continue
-            key = path.name.lower()
-            # The Books tree duplicates the top-level library; de-duplicate by
-            # name+size but keep genuinely distinct documents.
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
-            dedupe = (key, stat.st_size)
-            if dedupe in seen:
-                continue
-            seen.add(dedupe)
-            try:
-                rel = path.relative_to(config.RESOURCE_ROOT).as_posix()
-            except ValueError:
-                rel = str(path)
-            docs.append({
-                "path": str(path.resolve()),
-                "rel_path": rel,
-                "name": path.name,
-                "category": _category(path, root),
-                "size": stat.st_size,
-                "mtime": stat.st_mtime,
-                "ext": path.suffix.lower(),
-            })
+        # The bundled maps tree carries vector tiles next to the tile cache;
+        # only prune that name under the app's own maps root, not in a user
+        # library that happens to have a "vector" folder.
+        skip = SCAN_SKIP_DIRS | ({"vector"} if root == maps_root else set())
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in skip and not d.startswith(".")
+            )
+            for name in filenames:
+                ext = os.path.splitext(name)[1].lower()
+                if ext not in config.DOC_EXTENSIONS:
+                    continue
+                if name.lower() in ("index.html", "index.htm"):
+                    continue
+                path = Path(dirpath) / name
+                # The Books tree duplicates the top-level library; de-duplicate
+                # by name+size but keep genuinely distinct documents.
+                try:
+                    stat = path.stat()
+                except OSError:
+                    continue
+                dedupe = (name.lower(), stat.st_size)
+                if dedupe in seen:
+                    continue
+                seen.add(dedupe)
+                try:
+                    rel = path.relative_to(config.RESOURCE_ROOT).as_posix()
+                except ValueError:
+                    rel = str(path)
+                docs.append({
+                    "path": str(path.resolve()),
+                    "rel_path": rel,
+                    "name": name,
+                    "category": _category(path, root),
+                    "size": stat.st_size,
+                    "mtime": stat.st_mtime,
+                    "ext": ext,
+                })
     return docs
 
 
@@ -346,25 +368,49 @@ def section_for_offset(text: str, offset: int) -> str:
 
 
 def _upsert_meta(db: Database, doc: dict, force: bool = False) -> tuple[int, bool]:
-    """Insert/update metadata. Returns (row id, needs_text_extraction)."""
-    row = db.one("SELECT * FROM library_docs WHERE path=?", (doc["path"],))
+    """Insert/update metadata. Returns (row id, needs_text_extraction).
+
+    The same library can be opened from different mount points (a USB stick is
+    ``/media/...`` on Linux but ``E:\\...`` on Windows). Rows are therefore
+    matched by ``rel_path`` when the absolute path no longer exists, so carrying
+    the data folder between machines updates the index instead of duplicating it.
+
+    Unchanged documents cause no writes at all. Rewriting every FTS row on each
+    launch made an SD-card install re-tokenize the whole library for minutes.
+    """
+    # Never pull the text blob here; unchanged docs only need a few columns.
+    cols = "id,path,name,category,rel_path,size,mtime,chars,text_ts"
+    row = db.one(f"SELECT {cols} FROM library_docs WHERE path=?", (doc["path"],))
+    if row is None and doc.get("rel_path"):
+        row = db.one(f"SELECT {cols} FROM library_docs WHERE rel_path=?", (doc["rel_path"],))
     if row:
-        text = row["text"] or ""
         attempted = bool(row["text_ts"])
-        same = int(row["size"] or 0) == int(doc["size"]) and abs(float(row["mtime"] or 0) - doc["mtime"]) < 1
+        same = (int(row["size"] or 0) == int(doc["size"])
+                and abs(float(row["mtime"] or 0) - doc["mtime"]) < 1)
         fields = {
-            "name": doc["name"], "category": doc["category"], "rel_path": doc["rel_path"],
-            "size": doc["size"], "mtime": doc["mtime"],
+            "path": doc["path"], "name": doc["name"], "category": doc["category"],
+            "rel_path": doc["rel_path"], "size": doc["size"], "mtime": doc["mtime"],
         }
         if not same or force:
-            text = ""
             fields.update({"text": "", "chars": 0, "text_ts": None})
-        db.update("library_docs", row["id"], fields)
-        db.fts_upsert(row["id"], doc["name"], doc["rel_path"], doc["category"], text)
+            db.update("library_docs", row["id"], fields)
+            db.fts_upsert(row["id"], doc["name"], doc["rel_path"], doc["category"], "")
+            return row["id"], True
+        meta_changed = (
+            str(row["path"]) != str(doc["path"])
+            or str(row["name"]) != str(doc["name"])
+            or str(row["category"]) != str(doc["category"])
+            or str(row["rel_path"] or "") != str(doc["rel_path"] or "")
+        )
+        if meta_changed:
+            # Same file, renamed/moved: update the searchable labels without
+            # re-reading or re-tokenizing the extracted text.
+            db.update("library_docs", row["id"], fields)
+            db.fts_update_meta(row["id"], doc["name"], doc["rel_path"], doc["category"])
         # An empty text_ts means extraction has not been attempted yet. Once a
         # scanned/image-only PDF has been tried, do not re-run it on every
         # startup; a size/mtime change or FORCE RE-EXTRACT will retry it.
-        needs_text = (not text) and (force or not same or not attempted)
+        needs_text = int(row["chars"] or 0) == 0 and not attempted
         return row["id"], needs_text
     new_id = db.insert("library_docs", {
         "path": doc["path"], "name": doc["name"], "category": doc["category"],
@@ -378,8 +424,13 @@ def _upsert_meta(db: Database, doc: dict, force: bool = False) -> tuple[int, boo
 def _index_worker(db: Database, docs: list[dict], deep: bool, force: bool) -> None:
     errors = 0
     done = 0
+    cores = os.cpu_count() or 2
+    # Keep a low-power field device (Pi CM4 and similar) responsive while the
+    # index runs: one extractor process is enough, and the metadata pass does
+    # not need to saturate the machine either.
+    workers = (1 if cores <= 4 else 2) if deep else max(1, min(4, cores // 2))
     try:
-        with ThreadPoolExecutor(max_workers=2 if deep else 4) as pool:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
             future_map = {}
             for doc in docs:
                 future = pool.submit(_upsert_meta, db, doc, force)
@@ -417,19 +468,42 @@ def _index_worker(db: Database, docs: list[dict], deep: bool, force: bool) -> No
                 done += 1
                 _set_job(done=done, errors=errors)
     finally:
+        # Repair a drifted FTS table once the writers are done. Opening the
+        # database no longer does this, so an interrupted run or a legacy table
+        # is fixed here instead of on the next startup.
+        try:
+            if db._fts_needs_rebuild():
+                db.rebuild_fts()
+        except Exception:
+            pass
         _set_job(running=False, finished=utcnow(), current="",
                  message="complete" if not errors else f"complete with {errors} errors")
 
 
+def _index_job(deep: bool, force: bool) -> None:
+    """Scan then index entirely off the startup path."""
+    try:
+        docs = scan_files()
+        _set_job(total=len(docs), message="metadata pass")
+        db = Database()
+        try:
+            _index_worker(db, docs, deep, force)
+        finally:
+            db.close()
+    except Exception as exc:
+        _set_job(running=False, finished=utcnow(), current="",
+                 message=f"scan failed: {exc}")
+
+
 def start_index(deep: bool = True, force: bool = False) -> dict:
-    if _JOB["running"]:
-        return job_state()
-    docs = scan_files()
-    _set_job(running=True, mode="deep" if deep else "metadata", total=len(docs), done=0,
-             errors=0, current="", started=utcnow(), finished=None,
-             message="scanning")
-    db = Database()
-    thread = threading.Thread(target=_index_worker, args=(db, docs, deep, force), daemon=True)
+    with _JOB_LOCK:
+        if _JOB["running"]:
+            return dict(_JOB)
+        _JOB.update(running=True, mode="deep" if deep else "metadata", total=0,
+                    done=0, errors=0, current="", started=utcnow(),
+                    finished=None, message="scanning")
+    thread = threading.Thread(target=_index_job, args=(deep, force),
+                              name="darksec-library-index", daemon=True)
     thread.start()
     return job_state()
 
