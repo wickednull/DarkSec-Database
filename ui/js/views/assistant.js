@@ -20,7 +20,7 @@ function prefSet(key, value) {
 
 // Browser-native speech: no server work, no model, no network. Long replies are
 // split into sentence-sized utterances because Chromium can drop very long ones.
-const speechState = { chunks: [], index: 0, active: false, onState: null };
+const speechState = { chunks: [], index: 0, active: false, onState: null, audio: null, audioUrl: null };
 function speechVoices() {
   try { return window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : []; } catch { return []; }
 }
@@ -67,7 +67,88 @@ function stopSpeaking() {
   speechState.chunks = [];
   speechState.index = 0;
   try { window.speechSynthesis?.cancel(); } catch {}
+  if (speechState.audio) {
+    try { speechState.audio.pause(); } catch {}
+    speechState.audio = null;
+  }
+  if (speechState.audioUrl) {
+    try { URL.revokeObjectURL(speechState.audioUrl); } catch {}
+    speechState.audioUrl = null;
+  }
   notifySpeech("idle");
+}
+
+function browserCanSpeak() {
+  return !!window.speechSynthesis && speechVoices().length > 0;
+}
+
+function ttsChoice() {
+  return prefGet("darksec.assistant.ttsEngine", "auto");
+}
+
+async function speakServer(text, onState = null) {
+  const clean = speechText(text);
+  if (!clean) return false;
+  stopSpeaking();
+  speechState.active = true;
+  speechState.onState = onState;
+  notifySpeech("speaking");
+  try {
+    const headers = { "Content-Type": "application/json", "Accept": "audio/wav" };
+    const token = csrfToken();
+    if (token) headers["X-DarkSec-CSRF"] = token;
+    const resp = await fetch("/api/assistant/tts", {
+      method: "POST", credentials: "same-origin", headers,
+      body: JSON.stringify({
+        text: clean,
+        voice: prefGet("darksec.assistant.sysVoice", "en"),
+        rate: Number(prefGet("darksec.assistant.rate", "1")) || 1,
+      }),
+    });
+    if (!resp.ok) {
+      let detail = "";
+      try { const j = await resp.json(); detail = j?.detail || ""; } catch {}
+      throw new Error(detail || `System speech failed (${resp.status})`);
+    }
+    const blob = await resp.blob();
+    if (!speechState.active) return false;
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    speechState.audio = audio;
+    speechState.audioUrl = url;
+    audio.onended = () => stopSpeaking();
+    audio.onerror = () => { stopSpeaking(); toast("System speech playback failed", "warn"); };
+    await audio.play();
+    return true;
+  } catch (err) {
+    stopSpeaking();
+    toast(err?.message || "System speech unavailable. Install espeak-ng for local speech.", "error");
+    return false;
+  }
+}
+
+function waitForVoices(ms = 500) {
+  if (!window.speechSynthesis || speechVoices().length) return Promise.resolve(browserCanSpeak());
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      try { window.speechSynthesis.removeEventListener("voiceschanged", finish); } catch {}
+      resolve(speechVoices().length > 0);
+    };
+    try { window.speechSynthesis.addEventListener("voiceschanged", finish); } catch {}
+    setTimeout(finish, ms);
+  });
+}
+
+async function speakAnyText(text, onState = null) {
+  const choice = ttsChoice();
+  if (choice === "browser") return speakText(text, onState);
+  if (choice === "system") return speakServer(text, onState);
+  // Chrome can populate voices asynchronously; give it a moment before
+  // falling back so Windows/macOS do not get routed to espeak needlessly.
+  return (await waitForVoices()) ? speakText(text, onState) : speakServer(text, onState);
 }
 function speakText(text, onState = null) {
   if (!window.speechSynthesis) { toast("Text-to-speech not supported in this browser", "warn"); return false; }
@@ -296,7 +377,7 @@ export async function render(root) {
     followBottom = gap < 80;
   }, { passive: true });
   const intro = h("div", { class: "callout" },
-    h("div", { class: "small", style: { whiteSpace: "pre-wrap" }, text: "Ask for field planning help, SITREP drafting, checklists, triage prompts, comms/logistics planning, map/intel interpretation, or gear/water/food/power reasoning. Attach/paste/drop images for vision models; image-capable models can generate pictures, which are saved locally and can be downloaded. MIC handles voice input and READ/READ ALOUD uses local browser speech. I can include a cached app-context snapshot if enabled. I won’t invent live readings." })
+    h("div", { class: "small", style: { whiteSpace: "pre-wrap" }, text: "Ask for field planning help, SITREP drafting, checklists, triage prompts, comms/logistics planning, map/intel interpretation, or gear/water/food/power reasoning. Attach/paste/drop images for vision models; image-capable models can generate pictures, which are saved locally and can be downloaded. MIC handles voice input and READ/READ ALOUD uses a browser voice or the local system voice. I can include a cached app-context snapshot if enabled. I won’t invent live readings." })
   );
   transcript.appendChild(intro);
   for (const m of (state.messages || [])) addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false });
@@ -525,7 +606,7 @@ export async function render(root) {
     if (speechState.active) { stopSpeaking(); return; }
     const last = [...state.messages].reverse().find(m => m.role === "assistant");
     if (!last) { toast("No assistant message to read", "warn"); return; }
-    speakText(String(last.content || ""), (s) => {
+    speakAnyText(String(last.content || ""), (s) => {
       const label = speakBtn.querySelector("span");
       if (label) label.textContent = s === "speaking" ? "STOP" : "READ ALOUD";
       const iconNode = speakBtn.querySelector("svg");
@@ -736,7 +817,7 @@ export async function render(root) {
           toast(`Saved to encrypted vault (#${res.id})`, "ok");
         } catch (e) { toast(e.message || "Unlock the vault to save chat logs", "error"); }
       } });
-      const readBtn = btn("READ", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => speakText(String(content || "")) });
+      const readBtn = btn("READ", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => speakAnyText(String(content || "")) });
       box.appendChild(h("div", { class: "row wrap gap-6 mt-6" }, readBtn, saveBtn));
     }
     const imgs = renderImages(images);
@@ -923,6 +1004,23 @@ export async function render(root) {
   }));
   side.appendChild(panel({ title: "Model", icon: "cpu", cls: "assistant-side-panel", body: modelBox }));
 
+  const ttsStatus = await api.get("/api/assistant/tts/status").catch(() => null);
+  const ttsVoices = Array.isArray(ttsStatus?.voices) ? ttsStatus.voices : [];
+  const engineSel = select([
+    { value: "auto", label: "Auto (browser, else system)" },
+    { value: "browser", label: "Browser voices" },
+    { value: "system", label: "System TTS (espeak-ng)" },
+  ], prefGet("darksec.assistant.ttsEngine", "auto"));
+  const sysVoiceSel = select([
+    { value: "en", label: "English (en)" },
+    ...ttsVoices.filter(v => v.id !== "en").map(v => ({ value: v.id, label: `${v.name || v.id} (${v.id})` })),
+  ], prefGet("darksec.assistant.sysVoice", "en"));
+  engineSel.addEventListener("change", () => prefSet("darksec.assistant.ttsEngine", engineSel.value || "auto"));
+  sysVoiceSel.addEventListener("change", () => prefSet("darksec.assistant.sysVoice", sysVoiceSel.value || "en"));
+  const ttsNote = ttsStatus?.available
+    ? h("div", { class: "tiny muted", text: `Local system TTS ready via ${ttsStatus.engine}; ${ttsVoices.length} voice(s).` })
+    : h("div", { class: "tiny amber", text: ttsStatus?.error || "System TTS unavailable. Install espeak-ng for speech when the browser has no voices." });
+
   const voiceSel = select([{ value: "", label: "Loading browser voices…" }], prefGet("darksec.assistant.voice", ""));
   const rateSel = select([
     { value: "0.85", label: "Slower (0.85×)" },
@@ -951,10 +1049,13 @@ export async function render(root) {
   side.appendChild(panel({
     title: "Voice", icon: "volume-2", cls: "assistant-side-panel",
     body: h("div", { class: "col gap-8" },
-      field("OUTPUT VOICE", voiceSel, "Uses the browser's installed voices; no extra model is loaded."),
+      field("SPEECH ENGINE", engineSel, "Auto uses a browser voice when one is installed, otherwise the local system voice."),
+      field("OUTPUT VOICE", voiceSel, "Browser voice. This list can be empty on minimal Chromium builds."),
+      field("SYSTEM VOICE", sysVoiceSel, "Used by espeak-ng/espeak; stays on this device."),
       field("SPEECH RATE", rateSel),
+      ttsNote,
       h("div", { class: "row wrap gap-6" },
-        btn("TEST VOICE", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => speakText("NightWatch voice check. Delamain is ready.") }),
+        btn("TEST VOICE", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => speakAnyText("NightWatch voice check. Delamain is ready.") }),
         btn("STOP", { size: "sm", tone: "ghost", icon: "volume-x", onClick: stopSpeaking })),
       h("div", { class: "tiny muted", text: "MIC uses browser speech recognition where available; its offline behavior depends on the browser, so judge it against your OPSEC posture." }))
   }));
@@ -968,7 +1069,7 @@ export async function render(root) {
     body: h("div", { class: "col gap-6 small" },
       h("div", { class: "muted", text: "1. Install/start Ollama locally." }),
       h("div", { class: "muted", text: "2. Pull a model (example: `ollama pull llama3.2` or another model you trust)." }),
-      h("div", { class: "muted", text: "3. Vision models read attached images. Models reporting an image capability get a GENERATE mode and save their pictures locally. MIC/READ use browser speech." }),
+      h("div", { class: "muted", text: "3. Vision models read attached images. Models reporting an image capability get a GENERATE mode and save their pictures locally. MIC uses browser recognition; READ uses a browser voice or local espeak-ng." }),
       h("div", { class: "callout amber tiny", text: "Safety: AI guidance can be wrong. Verify critical medical, navigation, legal, and hazard decisions against training, authoritative references, and real conditions." }),
     )
   }));
@@ -1239,7 +1340,7 @@ export async function render(root) {
           ui.meta.textContent = `${nowTs()}${truncNote}`;
           state.messages.push({ role: "assistant", content: finalContent, meta: ui.meta.textContent, images: generatedImages.slice() });
           if (state.messages.length > 200) state.messages = state.messages.slice(-160);
-          if (state.autoRead && !generatedImages.length) speakText(finalContent);
+          if (state.autoRead && !generatedImages.length) speakAnyText(finalContent);
           if (thinking && String(thinking).trim()) {
             const details = h("details", { class: "small", style: { marginTop: "8px" } },
               h("summary", { style: { cursor: "pointer", color: "var(--muted)" }, text: "Model thinking/reasoning" }),
@@ -1279,7 +1380,7 @@ export async function render(root) {
         try { pending?.remove(); } catch {}
         pending = null;
         addMsg("assistant", content, `${nowTs()}${truncNote}`, resImages, { record: true });
-        if (state.autoRead && !resImages.length) speakText(content);
+        if (state.autoRead && !resImages.length) speakAnyText(content);
         if (res?.thinking && String(res.thinking).trim()) {
           const details = h("details", { class: "small", style: { marginTop: "8px" } },
             h("summary", { style: { cursor: "pointer", color: "var(--muted)" }, text: "Model thinking/reasoning" }),

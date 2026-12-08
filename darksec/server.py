@@ -3773,6 +3773,27 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         return await run_in_threadpool(assistant.model_capabilities, db(request),
                                        model or None, fresh)
 
+    @app.get("/api/assistant/tts/status")
+    def assistant_tts_status():
+        """Local system TTS availability (espeak-ng/espeak), used when the
+        browser exposes no installed speech voices."""
+        return assistant.tts_status()
+
+    @app.post("/api/assistant/tts")
+    def assistant_tts(payload: dict = Body(...)):
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            raise HTTPException(status_code=400, detail="text is required")
+        try:
+            audio, mime, engine = assistant.tts_synthesize(
+                text, payload.get("voice"), payload.get("rate"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        return Response(content=audio, media_type=mime,
+                        headers={"Cache-Control": "no-store", "X-TTS-Engine": engine})
+
     # Ollama runtime setup (operator-initiated; one job at a time).
     @app.get("/api/assistant/runtime")
     def assistant_runtime():

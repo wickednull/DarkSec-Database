@@ -157,6 +157,68 @@ def test_image_stream_route_passes_progress_and_image(client, monkeypatch):
     assert events[-1]["images"] == ["/tmp/assistant_test.png"]
 
 
+def test_tts_status_parses_local_engine(monkeypatch):
+    class Proc:
+        stdout = ("Pty Language Age/Gender VoiceName File Other Languages\n"
+                  " 5  en   M  default  default\n"
+                  " 5  de   M  german   de\n")
+
+    monkeypatch.setattr(assistant.shutil, "which",
+                        lambda name: "/usr/bin/espeak" if name == "espeak" else None)
+    monkeypatch.setattr(assistant.subprocess, "run", lambda *a, **k: Proc())
+    out = assistant.tts_status()
+    assert out["available"] is True
+    assert out["engine"] == "espeak"
+    assert {"id": "en", "name": "default", "language": "en"} in out["voices"]
+
+
+def test_tts_synthesize_sanitizes_voice_and_rate(monkeypatch):
+    captured = {}
+
+    class Proc:
+        returncode = 0
+        stdout = b"RIFF....WAVE"
+        stderr = b""
+
+    def run(argv, **kwargs):
+        captured["argv"] = argv
+        return Proc()
+
+    monkeypatch.setattr(assistant, "_tts_engine", lambda: ("/usr/bin/espeak", "espeak"))
+    monkeypatch.setattr(assistant.subprocess, "run", run)
+    audio, mime, engine = assistant.tts_synthesize("hello there", "en-us; rm -rf /", 1.5)
+    assert audio.startswith(b"RIFF") and mime == "audio/wav" and engine == "espeak"
+    argv = captured["argv"]
+    assert argv[0] == "/usr/bin/espeak"
+    assert "en-usrm-rf" in argv or "en-us" in argv
+    assert argv[argv.index("-s") + 1] == "262"
+
+
+def test_tts_routes_serve_local_audio(client, monkeypatch):
+    monkeypatch.setattr(assistant, "tts_status",
+                        lambda: {"available": True, "engine": "espeak",
+                                 "voices": [{"id": "en", "name": "default", "language": "en"}],
+                                 "error": None})
+    monkeypatch.setattr(assistant, "tts_synthesize",
+                        lambda text, voice=None, rate=None: (b"RIFF....WAVE", "audio/wav", "espeak"))
+    status = client.get("/api/assistant/tts/status").json()
+    assert status["available"] is True
+    r = client.post("/api/assistant/tts", json={"text": "hello"})
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("audio/wav")
+    assert r.content.startswith(b"RIFF")
+
+
+def test_tts_route_reports_missing_engine(client, monkeypatch):
+    def fail(*a, **k):
+        raise RuntimeError("No local speech engine. Install espeak-ng")
+
+    monkeypatch.setattr(assistant, "tts_synthesize", fail)
+    r = client.post("/api/assistant/tts", json={"text": "hello"})
+    assert r.status_code == 503
+    assert "espeak-ng" in r.json()["detail"]
+
+
 def test_image_mode_rejects_text_only_model(client, monkeypatch):
     monkeypatch.setattr(assistant, "model_capabilities",
                         lambda db, model=None, fresh=False: {

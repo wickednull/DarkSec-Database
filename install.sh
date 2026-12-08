@@ -132,31 +132,31 @@ if [ -n "$PM" ]; then
   case "$PM" in
     apt)
       BASE_PKGS=(python3 python3-venv python3-pip poppler-utils tesseract-ocr
-                 tesseract-ocr-eng djvulibre-bin ffmpeg sox git nodejs npm)
+                 tesseract-ocr-eng djvulibre-bin ffmpeg sox espeak-ng git nodejs npm)
       SDR_PKGS=(rtl-sdr hackrf soapysdr-tools soapysdr-module-rtlsdr soapysdr-module-hackrf gpsd-clients multimon-ng direwolf)
       ;;
     dnf)
       BASE_PKGS=(python3 python3-pip poppler-utils tesseract tesseract-langpack-eng
-                 djvulibre ffmpeg sox git nodejs npm)
+                 djvulibre ffmpeg sox espeak-ng git nodejs npm)
       SDR_PKGS=(rtl-sdr hackrf SoapySDR SoapyRTLSDR SoapyHackRF gpsd-clients multimon-ng direwolf)
       ;;
     pacman)
       BASE_PKGS=(python python-pip poppler tesseract tesseract-data-eng djvulibre
-                 ffmpeg sox git nodejs npm)
+                 ffmpeg sox espeak-ng git nodejs npm)
       SDR_PKGS=(rtl-sdr hackrf soapysdr soapyrtlsdr soapyhackrf gpsd multimon-ng direwolf)
       ;;
     zypper)
       BASE_PKGS=(python3 python3-pip poppler-tools tesseract-ocr
-                 tesseract-ocr-traineddata-english djvulibre ffmpeg sox git nodejs npm)
+                 tesseract-ocr-traineddata-english djvulibre ffmpeg sox espeak-ng git nodejs npm)
       SDR_PKGS=(rtl-sdr hackrf SoapySDR SoapyRTLSDR SoapyHackRF gpsd multimon-ng direwolf)
       ;;
     apk)
       BASE_PKGS=(python3 py3-pip poppler-utils tesseract-ocr tesseract-ocr-data-eng
-                 djvulibre ffmpeg sox git nodejs npm)
+                 djvulibre ffmpeg sox espeak-ng git nodejs npm)
       SDR_PKGS=(rtl-sdr hackrf gpsd-clients multimon-ng direwolf)
       ;;
     brew)
-      BASE_PKGS=(python3 poppler tesseract djvulibre ffmpeg sox git node npm)
+      BASE_PKGS=(python3 poppler tesseract djvulibre ffmpeg sox espeak git node npm)
       SDR_PKGS=(rtl-sdr hackrf gpsd multimon-ng direwolf)
       ;;
   esac
@@ -178,8 +178,7 @@ else
   else
     echo "No supported package manager found. Install these packages manually:"
   fi
-  echo "  poppler-utils, tesseract-ocr (+ English data), djvulibre-bin, ffmpeg, sox, git"
-  echo "  poppler-utils, tesseract-ocr (+ English data), djvulibre-bin, ffmpeg, sox, git"
+  echo "  poppler-utils, tesseract-ocr (+ English data), djvulibre-bin, ffmpeg, sox, espeak-ng, git"
   echo "  Python 3.11+ with pip and venv"
   echo
 fi

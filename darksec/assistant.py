@@ -242,6 +242,84 @@ def list_models(db: Database, fresh: bool = False) -> dict:
     return {"ok": st.get("reachable", False), "models": st.get("models", []), "base_url": st.get("base_url"), "configured_model": st.get("model"), "capabilities": st.get("capabilities", []), "image_model": st.get("image_model", False), "vision_model": st.get("vision_model", False), "error": st.get("error"), "warning": st.get("warning")}
 
 
+_TTS_MAX_CHARS = 4000
+_TTS_TIMEOUT = 30
+
+
+def _tts_engine() -> tuple[str | None, str | None]:
+    """Locate a local speech synthesizer. espeak-ng is preferred."""
+    for name in ("espeak-ng", "espeak"):
+        path = shutil.which(name)
+        if path:
+            return path, name
+    return None, None
+
+
+def tts_status() -> dict:
+    """Report whether local system speech is available and list its voices."""
+    engine, name = _tts_engine()
+    voices: list[dict] = []
+    error = None
+    if engine:
+        try:
+            proc = subprocess.run([engine, "--voices"], capture_output=True,
+                                  text=True, timeout=5)
+            seen: set[str] = set()
+            for line in (proc.stdout or "").splitlines()[1:]:
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                lang, label = parts[1], parts[3]
+                if not lang or lang in seen:
+                    continue
+                seen.add(lang)
+                voices.append({"id": lang, "name": label, "language": lang})
+                if len(voices) >= 80:
+                    break
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {str(exc)[:200]}"
+    else:
+        error = ("No local speech engine found. Install espeak-ng "
+                 "(Linux/Pi: sudo apt install espeak-ng).")
+    return {
+        "available": bool(engine),
+        "engine": name or "",
+        "voices": voices,
+        "error": None if engine else error,
+        "install_hint": "" if engine else "sudo apt install espeak-ng",
+        "local_only": True,
+    }
+
+
+def tts_synthesize(text: str, voice: str | None = None, rate: float | None = None) -> tuple[bytes, str, str]:
+    """Render text to WAV with the local system voice.
+
+    espeak is tiny and CPU-friendly, which matters on a Pi. No cloud service,
+    no model download, and no disk cache (the text may be sensitive).
+    """
+    engine, name = _tts_engine()
+    if not engine:
+        raise RuntimeError("No local speech engine. Install espeak-ng "
+                           "(Linux/Pi: sudo apt install espeak-ng).")
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not clean:
+        raise ValueError("text is required")
+    clean = clean[:_TTS_MAX_CHARS]
+    safe_voice = re.sub(r"[^A-Za-z0-9_+.-]", "", str(voice or "en"))[:32] or "en"
+    try:
+        speed = int(max(80, min(320, 175 * float(rate if rate is not None else 1.0))))
+    except (TypeError, ValueError):
+        speed = 175
+    proc = subprocess.run(
+        [engine, "-v", safe_voice, "-s", str(speed), "-p", "50", "--stdout", clean],
+        capture_output=True, timeout=_TTS_TIMEOUT,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        detail = (proc.stderr or b"").decode("utf-8", "ignore").strip()[:300]
+        raise RuntimeError(f"System speech failed: {detail or 'no audio produced'}")
+    return proc.stdout, "audio/wav", name or "espeak"
+
+
 def warm(db: Database, model: str | None = None) -> dict:
     """Load a model into memory so the first chat is not cold.
 
