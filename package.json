@@ -10,8 +10,11 @@
     "start:web": "python3 -m darksec --open",
     "check": "node --check main.js && node --check preload.js && node tools/check-js.mjs && python3 -m py_compile darksec/*.py && python3 tools/selfcheck.py",
     "test": "python3 -m pytest",
-    "check:all": "npm run check && npm run test",
-    "dist": "electron-builder"
+    "check:all": "npm run check && npm run test && npm run release:check",
+    "dist": "electron-builder",
+    "test:cov": "python3 -m pytest --cov=darksec --cov-report=term-missing",
+    "release:check": "python3 tools/release_check.py",
+    "release:check:strict": "python3 tools/release_check.py --strict"
   },
   "keywords": [
     "offline",

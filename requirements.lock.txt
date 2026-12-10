@@ -1,0 +1,19 @@
+# Reproducible release environment.
+# Direct runtime dependencies pinned to the versions used for the 2.0.0
+# release on Python 3.12 / Linux x86_64. requirements.txt remains the
+# compatibility range for normal installs; use this lock file when building
+# a release artifact or reproducing a support report.
+fastapi==0.165.0
+uvicorn==0.53.0
+websockets==17.1
+psutil==7.2.2
+cryptography==49.0.0
+ephem==4.2.1
+numpy==2.4.6
+requests==2.34.2
+charset-normalizer==3.4.7
+qrcode==8.2
+pypdf==7.1.1
+sgp4==2.22
+scipy==1.17.1
+Pillow==13.0.0
