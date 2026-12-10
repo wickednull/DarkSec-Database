@@ -5,6 +5,7 @@ import { api, download } from "../api.js";
 import { store } from "../store.js";
 import { h, pageHead, btn, alertStrip, loading, fmt, toast, panel, checkbox, select, field, input, badge, iconBtn, icon, modal } from "../components.js";
 import { positionConfidence, opsecActive, readTextFile, fullscreenToggle } from "./shared.js?v=opsec-2";
+import { mapViewsPanel, mapViewHash } from "./map-views.js?v=1";
 import * as U from "../units.js";
 
 let maplibrePromise = null;
@@ -247,6 +248,7 @@ export async function render(root, params = {}) {
     || document.documentElement.dataset.scheme === "light";
   const linkLat = Number(params.lat), linkLon = Number(params.lon);
   const linkZoom = Number(params.z ?? params.zoom);
+  const linkPitch = Number(params.pitch), linkBearing = Number(params.bearing);
   const hasLink = !hidePosition && Number.isFinite(linkLat) && Number.isFinite(linkLon)
     && Math.abs(linkLat) <= 85 && Math.abs(linkLon) <= 180;
   const hasLinkZoom = Number.isFinite(linkZoom);
@@ -512,6 +514,26 @@ export async function render(root, params = {}) {
       btn("REFRESH DATA", { size:"sm", icon:"refresh", onClick: refreshData }),
       btn("FIT DATA", { size:"sm", tone:"ghost", onClick: fitData }))
   ) }));
+  side.appendChild(mapViewsPanel({
+    getView: () => {
+      if (!map) return { lat: homeLat, lon: homeLon, zoom: glZoom, renderer: "gl" };
+      const c = map.getCenter();
+      return {
+        lat: c.lat, lon: c.lng, zoom: map.getZoom(),
+        pitch: map.getPitch(), bearing: map.getBearing(), renderer: "gl",
+      };
+    },
+    onRestore: (saved) => {
+      if (saved.renderer !== "gl" || !map) { location.hash = mapViewHash(saved); return; }
+      map.jumpTo({
+        center: [Number(saved.lon), Number(saved.lat)],
+        zoom: Number(saved.zoom) || 5,
+        pitch: Number(saved.pitch) || 0,
+        bearing: Number(saved.bearing) || 0,
+      });
+      toast(`View: ${saved.name}`);
+    },
+  }));
   side.appendChild(panel({ title:"Situational Summary", icon:"globe", body: statsBox }));
 
   const glGo = input({ placeholder: "Go to lat,lon · MGRS/UTM · waypoint…" });
@@ -793,8 +815,10 @@ export async function render(root, params = {}) {
     center: savedGlView ? [Number(savedGlView.lng), Number(savedGlView.lat)]
       : (hidePosition ? [0,20] : glCenter),
     zoom: savedGlView ? Math.max(0, Math.min(22, Number(savedGlView.zoom))) : baseInitialZoom,
-    pitch: savedGlView ? Number(savedGlView.pitch) || 0 : 0,
-    bearing: savedGlView ? Number(savedGlView.bearing) || 0 : 0,
+    pitch: savedGlView ? Number(savedGlView.pitch) || 0
+      : Number.isFinite(linkPitch) ? Math.max(0, Math.min(85, linkPitch)) : 0,
+    bearing: savedGlView ? Number(savedGlView.bearing) || 0
+      : Number.isFinite(linkBearing) ? linkBearing : 0,
     attributionControl: true, maxPitch: 85, preserveDrawingBuffer: true,
     canvasContextAttributes: { alpha: true, antialias: true },
   });

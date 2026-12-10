@@ -27,7 +27,7 @@ const lazyView = (loader) => {
 
 const ROUTES = {
   dashboard: { title: "Situation Report", group: "COMMAND", icon: "dashboard", view: dashboard },
-  map: { title: "Map & Terrain", group: "COMMAND", icon: "map", load: lazyView(() => import("./views/map.js?v=map-fix-4")) },
+  map: { title: "Map & Terrain", group: "COMMAND", icon: "map", load: lazyView(() => import("./views/map.js?v=map-fix-5")) },
   intel: { title: "Global Threat & Live Intel", group: "COMMAND", icon: "warning", load: lazyView(() => import("./views/intel.js?v=better-14")) },
   assistant: { title: "Delamain (Local AI)", group: "COMMAND", icon: "cpu", load: lazyView(() => import("./views/assistant.js?v=better-22")) },
   library: { title: "Document Library", group: "COMMAND", icon: "library", load: lazyView(() => import("./views/library.js?v=better-1")) },
