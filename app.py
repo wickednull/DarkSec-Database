@@ -365,4 +365,3 @@ if __name__ == "__main__":
     window = DarkSecSurvivalDatabase()
     window.show()
     sys.exit(app.exec())
-
