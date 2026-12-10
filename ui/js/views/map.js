@@ -3,7 +3,6 @@
    local files or an operator-supplied MBTiles archive. No tile server is
    contacted. Everything else is waypoints and tracks in the local database. */
 import { api, download } from "../api.js";
-import * as mapGl from "./map-gl.js?v=glyph-3";
 import { store } from "../store.js";
 import {
   h, panel, pageHead, btn, iconBtn, icon, badge, toast, modal, field, input, select,
@@ -152,6 +151,7 @@ export async function render(root, params = {}) {
   const want = params.renderer || params.mode || localStorage.getItem("darksec.map.renderer") || "2d";
   if (want === "gl" || want === "3d") {
     try { localStorage.setItem("darksec.map.renderer", "gl"); } catch {}
+    const mapGl = await import("./map-gl.js?v=glyph-3");
     return mapGl.render(root, { ...params, renderer: "gl" });
   }
   try { localStorage.setItem("darksec.map.renderer", "2d"); } catch {}

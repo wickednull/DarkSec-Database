@@ -258,6 +258,18 @@ export async function render(root, params = {}) {
       ),
     }));
 
+    grid.appendChild(panel({
+      title: "Source Health",
+      sub: "Feed freshness, DEFCON cache and manual refresh",
+      icon: "wifi",
+      cls: "span-2",
+      tools: [
+        btn("REFRESH ALL", { size: "sm", icon: "refresh", tone: "primary", onClick: refreshSources }),
+        btn("OPEN FEED HEALTH", { size: "sm", icon: "globe", tone: "ghost", onClick: () => { location.hash = "#/settings"; } }),
+      ],
+      body: buildSourceHealth(),
+    }));
+
     const thn = feedById.thehackernews;
     if (thn) {
       grid.appendChild(panel({
@@ -459,6 +471,68 @@ export async function render(root, params = {}) {
       body: buildDefconMarkets(defcon),
     }));
     host.appendChild(grid);
+  }
+
+  function buildSourceHealth() {
+    const counts = { OK: 0, STALE: 0, ERROR: 0, NEVER: 0 };
+    for (const f of feeds) {
+      const status = String(f.status || "NEVER").toUpperCase();
+      counts[status] = (counts[status] || 0) + 1;
+    }
+    const summary = h("div", { class: "row wrap gap-6 items-center" });
+    summary.append(
+      badge(`OK ${counts.OK}`, counts.OK ? "green" : "muted"),
+      badge(`STALE ${counts.STALE}`, counts.STALE ? "amber" : "muted"),
+      badge(`ERROR ${counts.ERROR}`, counts.ERROR ? "red" : "muted"),
+      badge(`NEVER ${counts.NEVER}`, counts.NEVER ? "muted" : "green"),
+      badge(`DEFCON ${defcon?.level != null ? defcon.level : "?"}`, defconTone(defcon?.level)),
+      badge(defcon?.error ? "DEFCON CACHED" : "DEFCON CACHE OK", defcon?.error ? "amber" : "green"),
+    );
+    const problemFeeds = feeds
+      .filter((f) => !["OK"].includes(String(f.status || "NEVER").toUpperCase()))
+      .sort((a, b) => String(a.status).localeCompare(String(b.status)) || String(a.name).localeCompare(String(b.name)))
+      .slice(0, 8);
+    const list = h("div", { class: "list mt-8" });
+    if (!problemFeeds.length) {
+      list.appendChild(h("div", { class: "callout small", text: "All registered sources are within their freshness window. Cached data still needs verification before acting." }));
+    } else {
+      for (const f of problemFeeds) {
+        const status = String(f.status || "NEVER").toUpperCase();
+        const tone = status === "ERROR" ? "red" : status === "STALE" ? "amber" : "muted";
+        const row = h("div", { class: "list-item" });
+        const main = h("div", { class: "li-main" });
+        main.appendChild(h("div", { class: "li-title", text: f.name || f.id }));
+        const bits = [String(f.kind || "").toUpperCase(), `${f.count ?? 0} item(s)`, `fetched ${fmt.ago(f.fetched_at)}`];
+        if (f.stale_reason) bits.push(`stale: ${f.stale_reason}`);
+        main.appendChild(h("div", { class: "li-sub", text: bits.filter(Boolean).join(" · ") }));
+        if (f.error) main.appendChild(h("div", { class: "li-sub", style: { color: "var(--red)" }, text: String(f.error).slice(0, 180) }));
+        row.appendChild(main);
+        const tools = h("div", { class: "row gap-6 wrap" });
+        tools.appendChild(badge(status, tone));
+        tools.appendChild(btn("TEST", { size: "sm", tone: "ghost", icon: "refresh", onClick: () => refreshFeed(f) }));
+        row.appendChild(tools);
+        list.appendChild(row);
+      }
+    }
+    const note = h("div", { class: "tiny muted mt-8", text: "A feed showing STALE or NEVER is not a quiet picture. Refresh requires network; cached rows remain readable offline and are never presented as live warnings. Critical rows still count toward the local threat index." });
+    return h("div", { class: "col" }, summary, list, note);
+  }
+
+  async function refreshSources() {
+    toast("Refreshing feeds and DEFCON estimate", "warn");
+    const [feedRes, defconRes] = await Promise.allSettled([
+      api.post("/api/feeds/refresh", {}),
+      api.post("/api/defcon/refresh"),
+    ]);
+    if (defconRes.status === "fulfilled") defcon = defconRes.value;
+    const results = feedRes.status === "fulfilled" ? (feedRes.value.results || []) : [];
+    const ok = results.filter((r) => r.status === "OK").length;
+    const problems = [];
+    if (feedRes.status === "rejected") problems.push(feedRes.reason?.message || "feeds failed");
+    if (defconRes.status === "rejected") problems.push(defconRes.reason?.message || "DEFCON failed");
+    if (problems.length) toast(`Partial refresh: ${problems.join("; ")}`, "warn");
+    else toast(`Sources refreshed: ${ok}/${results.length} feeds OK · DEFCON ${defcon?.level ?? "?"}`);
+    render(root);
   }
 
   function buildConflictSnapshot() {

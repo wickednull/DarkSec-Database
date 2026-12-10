@@ -1,46 +1,47 @@
 import { api, download } from "./api.js";
 import { store } from "./store.js";
 import {
-  h, append, icon, hydrateIcons, toast, modal, btn, input, field, emptyState, fmt,
+  h, append, icon, hydrateIcons, toast, modal, btn, input, field, emptyState, loading, fmt,
 } from "./components.js";
 import { openRecordForm } from "./records.js";
 import { positionConfidence, opsecActive } from "./views/shared.js?v=opsec-1";
 import { setSoundEnabled } from "./sound.js";
 
 import * as dashboard from "./views/dashboard.js?v=better-2";
-import * as mapView from "./views/map.js?v=map-fix-3";
-import * as library from "./views/library.js?v=better-1";
-import * as manual from "./views/manual.js";
-import * as navView from "./views/nav.js?v=opsec-1";
-import * as comms from "./views/comms.js?v=comms-1";
-import * as sdr from "./views/sdr.js?v=sdr-8";
-import * as medical from "./views/medical.js";
-import * as supply from "./views/supply.js?v=better-5";
-import * as cbrn from "./views/cbrn.js?v=opsec-1";
-import * as security from "./views/security.js?v=opsec-1";
-import * as logistics from "./views/logistics.js";
-import * as weather from "./views/weather.js?v=opsec-1";
-import * as intel from "./views/intel.js?v=better-13";
-import * as assistant from "./views/assistant.js?v=better-22";
-import * as settings from "./views/settings.js?v=cache-fix-1";
+
+/* Views are loaded on first navigation. Dashboard stays eager because it is the
+   landing view; loading the other 15 modules up front cost ~1 MB of JS before
+   the first screen appeared on low-power hardware. */
+const lazyView = (loader) => {
+  let promise = null;
+  return () => {
+    if (!promise) {
+      promise = loader().catch((err) => {
+        promise = null;
+        throw err;
+      });
+    }
+    return promise;
+  };
+};
 
 const ROUTES = {
   dashboard: { title: "Situation Report", group: "COMMAND", icon: "dashboard", view: dashboard },
-  map: { title: "Map & Terrain", group: "COMMAND", icon: "map", view: mapView },
-  intel: { title: "Global Threat & Live Intel", group: "COMMAND", icon: "warning", view: intel },
-  assistant: { title: "Delamain (Local AI)", group: "COMMAND", icon: "cpu", view: assistant },
-  library: { title: "Document Library", group: "COMMAND", icon: "library", view: library },
-  manual: { title: "Field Manual", group: "COMMAND", icon: "book", view: manual },
-  nav: { title: "Navigation", group: "OPERATIONS", icon: "compass", view: navView },
-  comms: { title: "Communications", group: "OPERATIONS", icon: "radio", view: comms },
-  sdr: { title: "SDR / Spectrum", group: "OPERATIONS", icon: "antenna", view: sdr },
-  medical: { title: "Field Medicine", group: "OPERATIONS", icon: "medical", view: medical },
-  supply: { title: "Water / Food / Power", group: "OPERATIONS", icon: "drop", view: supply },
-  cbrn: { title: "CBRN", group: "OPERATIONS", icon: "radiation", view: cbrn },
-  security: { title: "Security & Vault", group: "OPERATIONS", icon: "shield", view: security },
-  logistics: { title: "Logistics", group: "OPERATIONS", icon: "box", view: logistics },
-  weather: { title: "Weather & Environment", group: "OPERATIONS", icon: "cloud", view: weather },
-  settings: { title: "System Settings", group: "SYSTEM", icon: "settings", view: settings },
+  map: { title: "Map & Terrain", group: "COMMAND", icon: "map", load: lazyView(() => import("./views/map.js?v=map-fix-4")) },
+  intel: { title: "Global Threat & Live Intel", group: "COMMAND", icon: "warning", load: lazyView(() => import("./views/intel.js?v=better-14")) },
+  assistant: { title: "Delamain (Local AI)", group: "COMMAND", icon: "cpu", load: lazyView(() => import("./views/assistant.js?v=better-22")) },
+  library: { title: "Document Library", group: "COMMAND", icon: "library", load: lazyView(() => import("./views/library.js?v=better-1")) },
+  manual: { title: "Field Manual", group: "COMMAND", icon: "book", load: lazyView(() => import("./views/manual.js")) },
+  nav: { title: "Navigation", group: "OPERATIONS", icon: "compass", load: lazyView(() => import("./views/nav.js?v=opsec-1")) },
+  comms: { title: "Communications", group: "OPERATIONS", icon: "radio", load: lazyView(() => import("./views/comms.js?v=comms-1")) },
+  sdr: { title: "SDR / Spectrum", group: "OPERATIONS", icon: "antenna", load: lazyView(() => import("./views/sdr.js?v=sdr-8")) },
+  medical: { title: "Field Medicine", group: "OPERATIONS", icon: "medical", load: lazyView(() => import("./views/medical.js")) },
+  supply: { title: "Water / Food / Power", group: "OPERATIONS", icon: "drop", load: lazyView(() => import("./views/supply.js?v=better-5")) },
+  cbrn: { title: "CBRN", group: "OPERATIONS", icon: "radiation", load: lazyView(() => import("./views/cbrn.js?v=opsec-1")) },
+  security: { title: "Security & Vault", group: "OPERATIONS", icon: "shield", load: lazyView(() => import("./views/security.js?v=opsec-1")) },
+  logistics: { title: "Logistics", group: "OPERATIONS", icon: "box", load: lazyView(() => import("./views/logistics.js")) },
+  weather: { title: "Weather & Environment", group: "OPERATIONS", icon: "cloud", load: lazyView(() => import("./views/weather.js?v=opsec-1")) },
+  settings: { title: "System Settings", group: "SYSTEM", icon: "settings", load: lazyView(() => import("./views/settings.js?v=cache-fix-1")) },
 };
 
 const NAV_ORDER = [
@@ -50,6 +51,7 @@ const NAV_ORDER = [
 ];
 
 let cleanupCurrent = null;
+let routeSeq = 0;
 let clockTimer = null;
 let statusTimer = null;
 let syncTimer = null;
@@ -651,6 +653,7 @@ async function route() {
   const routeDef = ROUTES[id];
   const view = document.getElementById("view");
   if (!view) return;
+  const seq = ++routeSeq;
   if (cleanupCurrent) {
     try { cleanupCurrent(); } catch (err) { console.error(err); }
     cleanupCurrent = null;
@@ -668,10 +671,19 @@ async function route() {
   const shell = h("div", { class: "view" });
   view.appendChild(shell);
   try {
-    const result = await routeDef.view.render(shell, params);
+    let viewModule = routeDef.view;
+    if (!viewModule) {
+      shell.replaceChildren(loading(`LOADING ${routeDef.title.toUpperCase()}`));
+      viewModule = routeDef.view = await routeDef.load();
+      if (seq !== routeSeq) return;
+      shell.replaceChildren();
+    }
+    const result = await viewModule.render(shell, params);
+    if (seq !== routeSeq) return;
     if (typeof result === "function") cleanupCurrent = result;
     else if (result && typeof result.cleanup === "function") cleanupCurrent = result.cleanup;
   } catch (err) {
+    if (seq !== routeSeq) return;
     console.error(err);
     shell.replaceChildren(
       h("div", { class: "view-head" }, h("div", {}, h("h1", { text: routeDef.title }))),
