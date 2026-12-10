@@ -644,9 +644,21 @@ export async function render(root, params = {}) {
   });
   const feedHealthBox = h("div", { class: "col gap-6" });
   const feedHealthSummary = h("span", { text: "Source health & editing" });
-  const feedHealthDetails = settingsDetails(feedHealthSummary,
+  let feedHealthDetails = null;
+  const collapseFeedHealth = () => {
+    if (!feedHealthDetails) return;
+    feedHealthDetails.open = false;
+    feedHealthDetails.scrollIntoView({ block: "nearest" });
+  };
+  feedHealthDetails = settingsDetails(feedHealthSummary,
     h("div", { class: "tiny muted mb-10", text: "Refresh tests the live source. Editing a URL or parser clears that feed's cached payload so old items are not shown under the new source." }),
-    feedHealthBox);
+    h("div", { class: "row gap-6 wrap mb-10" },
+      btn("COLLAPSE", { size: "sm", tone: "ghost", icon: "minus", onClick: collapseFeedHealth }),
+      btn("REFRESH ALL", { size: "sm", tone: "ghost", icon: "refresh", onClick: refreshFeeds })),
+    feedHealthBox,
+    h("div", { class: "row gap-6 mt-10" },
+      btn("COLLAPSE FEED HEALTH", { size: "sm", tone: "ghost", icon: "minus", onClick: collapseFeedHealth })));
+  feedHealthDetails.open = false;
   const feedPanel = panel({
     title: "Intelligence feeds",
     sub: "Automatic while online · cached offline",
