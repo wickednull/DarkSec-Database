@@ -296,7 +296,8 @@ CREATE TABLE IF NOT EXISTS feeds (
     fetched_at TEXT,
     status TEXT DEFAULT 'NEVER',
     payload TEXT,
-    error TEXT
+    error TEXT,
+    enabled INTEGER DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS checklist_state (
@@ -569,6 +570,13 @@ class Database:
 
     # -------------------------------------------------------------- migrations
     def _migrate(self) -> None:
+        # Feed sources can be disabled by the operator. Existing databases
+        # predate the column; default them to enabled so behaviour is unchanged.
+        feed_cols = {r["name"] for r in self.query("PRAGMA table_info(feeds)")}
+        if "enabled" not in feed_cols:
+            self.execute("ALTER TABLE feeds ADD COLUMN enabled INTEGER DEFAULT 1")
+            self.execute("UPDATE feeds SET enabled=1 WHERE enabled IS NULL")
+
         # Recurring tasks: add the column to databases created before the
         # field existed. CREATE TABLE IF NOT EXISTS does not alter old tables.
         task_cols = {r["name"] for r in self.query("PRAGMA table_info(tasks)")}

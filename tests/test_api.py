@@ -212,6 +212,39 @@ def test_feed_update_clears_cache_on_source_change(client):
     assert restored.status_code == 200
 
 
+def test_feed_can_be_disabled_and_ignored(client):
+    from darksec import feeds as feedstore
+
+    try:
+        disabled = client.put("/api/feeds/bbc_world", json={"enabled": False})
+        assert disabled.status_code == 200
+        assert disabled.json()["enabled"] is False
+        assert disabled.json()["feed"]["status"] == "DISABLED"
+
+        after = next(f for f in client.get("/api/feeds").json()["feeds"]
+                     if f["id"] == "bbc_world")
+        assert after["enabled"] is False
+        assert after["status"] == "DISABLED"
+        assert after["error"] is None
+
+        # Disabled sources are omitted from normal listings and refreshes,
+        # but remain visible to the settings endpoint for re-enabling.
+        visible = feedstore.list_feeds(client.app.state.db)
+        assert all(f["id"] != "bbc_world" for f in visible)
+        manage = feedstore.list_feeds(client.app.state.db, include_disabled=True)
+        assert any(f["id"] == "bbc_world" and f["enabled"] is False for f in manage)
+
+        refreshed = client.post("/api/feeds/refresh", json={"id": "bbc_world"}).json()
+        result = (refreshed.get("results") or [{}])[0]
+        assert result["status"] == "DISABLED"
+    finally:
+        client.put("/api/feeds/bbc_world", json={"enabled": True})
+    restored = next(f for f in client.get("/api/feeds").json()["feeds"]
+                    if f["id"] == "bbc_world")
+    assert restored["enabled"] is True
+    assert restored["status"] != "DISABLED"
+
+
 def test_maintenance_due(client):
     task = client.post("/api/records/tasks", json={
         "title": _unique("maintenance"), "due": "2000-01-01",

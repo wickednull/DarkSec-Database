@@ -12,6 +12,11 @@ redistributing any data.
   layers.
 - **Operator-triggered:** network fetches are initiated by refresh/actions, not
   silent background exfiltration. Some deployments may run autosync if configured.
+- **Disableable:** any feed or overlay source can be disabled in
+  **Settings → Feeds & overlays**. Disabled sources are skipped by manual and
+  automatic refresh, readiness scoring, intel/map layers and critical counts;
+  their cached data is kept but not presented as current. Re-enable the source
+  to make it available again; the next refresh updates its cache.
 - **Attribution preserved:** imported/catalog items keep `source`, `provider`,
   `credit`, `license`, `url`, and `import_source` metadata when available. The UI
   should display these fields.

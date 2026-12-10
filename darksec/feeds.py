@@ -2293,12 +2293,19 @@ def _refresh_volcano(db: Database, row) -> list[dict]:
 
 
 def refresh(db: Database, feed_id: str | None = None) -> list[dict]:
-    rows = db.query(
-        "SELECT * FROM feeds" + (" WHERE id=?" if feed_id else ""),
-        (feed_id,) if feed_id else (),
-    )
+    # Refresh-all deliberately ignores disabled sources; an explicit refresh
+    # of a disabled source returns a DISABLED result without touching the
+    # network or overwriting its cached payload.
+    if feed_id:
+        rows = db.query("SELECT * FROM feeds WHERE id=?", (feed_id,))
+    else:
+        rows = db.query("SELECT * FROM feeds WHERE enabled=1")
     results = []
     for row in rows:
+        if not int(row["enabled"] or 0):
+            results.append({"id": row["id"], "status": "DISABLED", "count": 0,
+                            "disabled": True, "skipped": True})
+            continue
         try:
             # The UCDP candidate file changes monthly; do not re-download 1.5 MB
             # every time the operator presses refresh.
@@ -2486,11 +2493,15 @@ def refresh(db: Database, feed_id: str | None = None) -> list[dict]:
     return results
 
 
-def list_feeds(db: Database, item_limit: int | None = 30) -> list[dict]:
+def list_feeds(db: Database, item_limit: int | None = 30,
+               include_disabled: bool = False) -> list[dict]:
     now = datetime.now(timezone.utc)
     out = []
-    for row in db.query("SELECT id,name,url,kind,fetched_at,status,error,"
-                        "length(payload) AS payload_len FROM feeds ORDER BY name"):
+    where = "" if include_disabled else " WHERE enabled=1"
+    for row in db.query("SELECT id,name,url,kind,fetched_at,status,error,enabled,"
+                        "length(payload) AS payload_len FROM feeds" + where +
+                        " ORDER BY name"):
+        enabled = bool(int(row["enabled"] if row["enabled"] is not None else 1))
         payload, items, latest_time = _decode_payload(db, row)
         age = None
         if row["fetched_at"]:
@@ -2505,25 +2516,30 @@ def list_feeds(db: Database, item_limit: int | None = 30) -> list[dict]:
         if latest_time is not None:
             data_age = max(0, int((now - latest_time).total_seconds()))
         status = row["status"] or "NEVER"
+        if not enabled:
+            status = "DISABLED"
         # Providers can fail while an older snapshot remains perfectly usable.
         # Present that as STALE rather than a hard ERROR.
-        if status == "ERROR" and items:
+        elif status == "ERROR" and items:
             status = "STALE"
         stale_reason = None
-        if status == "OK" and age is not None and age > STALE_AFTER.get(row["id"], DEFAULT_STALE_AFTER):
+        if enabled and status == "OK" and age is not None \
+                and age > STALE_AFTER.get(row["id"], DEFAULT_STALE_AFTER):
             status = "STALE"
             stale_reason = "fetch"
-        if status == "OK" and data_age is not None and row["kind"] not in DATA_STALE_EXEMPT_KINDS \
+        if enabled and status == "OK" and data_age is not None \
+                and row["kind"] not in DATA_STALE_EXEMPT_KINDS \
                 and data_age > DATA_STALE_AFTER.get(row["id"], DEFAULT_STALE_AFTER):
             status = "STALE"
             stale_reason = "data"
         out.append({
             "id": row["id"], "name": row["name"], "url": row["url"], "kind": row["kind"],
             "fetched_at": row["fetched_at"], "age_seconds": age, "status": status,
+            "enabled": enabled,
             "data_age_seconds": data_age,
             "latest_item_time": latest_time.isoformat() if latest_time else None,
             "stale_reason": stale_reason,
-            "error": row["error"], "count": len(items),
+            "error": None if not enabled else row["error"], "count": len(items),
             "items": items if item_limit is None else items[:item_limit],
         })
     return out

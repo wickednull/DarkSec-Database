@@ -4858,15 +4858,18 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
     @app.get("/api/feeds")
     def feeds_list(request: Request):
         d = db(request)
-        feed_rows = feeds.list_feeds(d)
-        return {"feeds": feed_rows, "summary": feeds.summary(d, feed_rows)}
+        # Settings needs disabled sources too, so they can be re-enabled.
+        feed_rows = feeds.list_feeds(d, include_disabled=True)
+        return {"feeds": feed_rows,
+                "summary": feeds.summary(d, [f for f in feed_rows if f.get("enabled", True)])}
 
     @app.post("/api/feeds/refresh")
     async def feeds_refresh(request: Request, payload: dict = Body(default={})):
         feed_id = payload.get("id")
         result = await run_in_threadpool(feeds.refresh, db(request), feed_id)
         db(request).audit("FEED_REFRESH", json.dumps(result)[:2000])
-        return {"results": result, "feeds": feeds.list_feeds(db(request))}
+        return {"results": result,
+                "feeds": feeds.list_feeds(db(request), include_disabled=True)}
 
     @app.put("/api/feeds/{feed_id}")
     def feed_update(request: Request, feed_id: str, payload: dict = Body(...)):
@@ -4878,20 +4881,47 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         kind = str(payload.get("kind", row["kind"]) or "").strip()[:64]
         require(bool(name), "Feed name is required")
         require(bool(kind), "Feed kind is required")
+        raw_enabled = payload.get("enabled", row["enabled"] if row["enabled"] is not None else 1)
+        if isinstance(raw_enabled, bool):
+            enabled = 1 if raw_enabled else 0
+        else:
+            enabled = 1 if str(raw_enabled).strip().lower() in (
+                "1", "true", "yes", "on", "enabled",
+            ) else 0
         source_changed = url != (row["url"] or "") or kind != (row["kind"] or "")
+        enabled_changed = enabled != int(row["enabled"] or 0)
         if source_changed:
             # Changing where a feed points invalidates its cache. Retaining the
             # old payload would present stale items as if they came from the new
             # source, so clear it and require an explicit refresh.
-            d.execute("UPDATE feeds SET name=?, url=?, kind=?, status='NEVER', "
-                      "fetched_at=NULL, payload=NULL, error=NULL WHERE id=?",
-                      (name, url, kind, feed_id))
+            d.execute(
+                "UPDATE feeds SET name=?, url=?, kind=?, enabled=?, status=?, "
+                "fetched_at=NULL, payload=NULL, error=NULL WHERE id=?",
+                (name, url, kind, enabled, "NEVER" if enabled else "DISABLED", feed_id),
+            )
+        elif enabled_changed:
+            if enabled:
+                # Re-enabling keeps the cached payload but forces a refresh
+                # before anything is presented as current.
+                d.execute(
+                    "UPDATE feeds SET name=?, enabled=1, error=NULL, "
+                    "status=CASE WHEN payload IS NOT NULL AND payload<>'' "
+                    "THEN 'STALE' ELSE 'NEVER' END WHERE id=?",
+                    (name, feed_id),
+                )
+            else:
+                d.execute(
+                    "UPDATE feeds SET name=?, enabled=0, status='DISABLED', error=NULL WHERE id=?",
+                    (name, feed_id),
+                )
         else:
             d.execute("UPDATE feeds SET name=? WHERE id=?", (name, feed_id))
-        d.audit("FEED_UPDATE", f"{feed_id}: {name} <{url}> ({kind})")
+        d.audit("FEED_UPDATE",
+                f"{feed_id}: {name} <{url}> ({kind}) enabled={enabled}")
         return {"ok": True, "source_changed": source_changed,
-                "feed": dict(d.one("SELECT id,name,url,kind,status,error FROM feeds WHERE id=?",
-                                   (feed_id,)))}
+                "enabled": bool(enabled),
+                "feed": dict(d.one("SELECT id,name,url,kind,status,error,enabled "
+                                   "FROM feeds WHERE id=?", (feed_id,)))}
 
     # ---------------------------------------------------------------- cctv
     def _cctv_frame_cache_key(camera_id: str, url: str) -> str:

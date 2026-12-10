@@ -353,7 +353,7 @@ def live_satellites(db: Database, observer_lat: float, observer_lon: float,
     """
     # list_feeds intentionally omits the raw payload from API responses, so
     # read the cached TLE blob directly here.
-    row = db.one("SELECT payload FROM feeds WHERE id='celestrak_tle' "
+    row = db.one("SELECT payload FROM feeds WHERE id='celestrak_tle' AND enabled=1 "
                  "ORDER BY fetched_at DESC LIMIT 1")
     if not row or not row["payload"]:
         return []
@@ -475,7 +475,7 @@ _SAT_TRACK_TTL = 120.0
 def satellite_track(db: Database, norad: int, minutes: int = 90,
                     step_seconds: int = 60) -> dict:
     """Return a short ground track for one cached CelesTrak object."""
-    row = db.one("SELECT payload FROM feeds WHERE id='celestrak_tle' "
+    row = db.one("SELECT payload FROM feeds WHERE id='celestrak_tle' AND enabled=1 "
                  "ORDER BY fetched_at DESC LIMIT 1")
     if not row or not row["payload"]:
         return {"norad": int(norad), "name": "", "points": [], "error": "No cached TLE"}
@@ -624,7 +624,7 @@ def next_satellite_passes(db: Database, observer_lat: float, observer_lon: float
     """
     # The active catalogue supplies the full object set but no names; the
     # stations/weather/amateur groups supply human-readable labels. Merge both.
-    rows = db.query("SELECT id,payload FROM feeds WHERE kind='celestrak' "
+    rows = db.query("SELECT id,payload FROM feeds WHERE kind='celestrak' AND enabled=1 "
                     "AND payload IS NOT NULL AND payload<>'' "
                     "ORDER BY CASE id WHEN 'celestrak_stations' THEN 0 "
                     "WHEN 'celestrak_weather' THEN 0 WHEN 'celestrak_amateur' THEN 0 "

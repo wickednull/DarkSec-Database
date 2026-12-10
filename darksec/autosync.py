@@ -197,7 +197,7 @@ class SyncEngine:
             self._set_reason("offline")
             return
 
-        rows = db.query("SELECT * FROM feeds")
+        rows = db.query("SELECT * FROM feeds WHERE enabled=1")
         due: list = []
         next_due_ts: float | None = None
         with self._state_lock:

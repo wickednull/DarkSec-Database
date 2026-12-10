@@ -1,7 +1,7 @@
 import { api, download } from "../api.js";
 import { store } from "../store.js";
 import {
-  h, panel, pageHead, btn, field, input, select, checkbox, badge, toast,
+  h, panel, pageHead, btn, field, input, select, checkbox, toggle, badge, toast,
   modal, fmt, loading, emptyState, confirmDialog, icon, copyText,
 } from "../components.js";
 import {
@@ -2742,26 +2742,44 @@ export async function render(root, params = {}) {
     }
     const list = h("div", { class: "list" });
     for (const f of feeds) {
-      const tone = f.status === "OK" ? "green" : f.status === "STALE" ? "amber" : f.status === "ERROR" ? "red" : "muted";
+      const enabled = f.enabled !== false;
+      const tone = !enabled ? "muted" : f.status === "OK" ? "green" : f.status === "STALE" ? "amber" : f.status === "ERROR" ? "red" : "muted";
       const row = h("div", { class: "list-item" });
       const main = h("div", { class: "li-main" });
       main.appendChild(h("div", { class: "row between items-center gap-8" },
         h("div", { class: "li-title", text: f.name }),
         badge(f.status || "NEVER", tone)));
-      const bits = [String(f.kind || "").toUpperCase(), `${f.count ?? 0} item(s)`, `fetched ${fmt.ago(f.fetched_at)}`];
+      const bits = [String(f.kind || "").toUpperCase(), `${f.count ?? 0} item(s)`,
+        enabled ? `fetched ${fmt.ago(f.fetched_at)}` : "disabled by operator"];
       if (f.stale_reason) bits.push(`stale: ${f.stale_reason}`);
       main.appendChild(h("div", { class: "li-sub", text: bits.filter(Boolean).join(" · ") }));
-      if (f.error) main.appendChild(h("div", { class: "li-sub", style: { color: "var(--red)" }, text: String(f.error).slice(0, 200) }));
+      if (f.error && enabled) main.appendChild(h("div", { class: "li-sub", style: { color: "var(--red)" }, text: String(f.error).slice(0, 200) }));
       row.appendChild(main);
       const tools = h("div", { class: "row gap-6 wrap" });
-      tools.append(
-        btn("TEST", { size: "sm", tone: "ghost", icon: "refresh", onClick: () => testFeed(f, box) }),
-        btn("EDIT", { size: "sm", tone: "ghost", icon: "edit", onClick: () => editFeed(f, box) }));
+      const enabledToggle = toggle("ENABLED", enabled, (on) => setFeedEnabled(f, on, box), {
+        title: `${enabled ? "Disable" : "Enable"} ${f.name}`,
+      });
+      enabledToggle.querySelector("input")?.setAttribute("aria-label", `Enable ${f.name}`);
+      tools.appendChild(enabledToggle);
+      if (enabled) {
+        tools.appendChild(btn("TEST", { size: "sm", tone: "ghost", icon: "refresh", onClick: () => testFeed(f, box) }));
+      }
+      tools.appendChild(btn("EDIT", { size: "sm", tone: "ghost", icon: "edit", onClick: () => editFeed(f, box) }));
       row.appendChild(tools);
       list.appendChild(row);
     }
     box.replaceChildren(list);
     return feeds.length;
+  }
+
+  async function setFeedEnabled(feed, enabled, box) {
+    try {
+      await api.put(`/api/feeds/${encodeURIComponent(feed.id)}`, { enabled });
+      toast(`${feed.name}: ${enabled ? "enabled" : "disabled"}`);
+    } catch (err) {
+      toast(err.message || "Could not change source state", "error");
+    }
+    loadFeedHealth(box);
   }
 
   async function testFeed(feed, box) {
@@ -2770,6 +2788,7 @@ export async function render(root, params = {}) {
       const out = await api.post("/api/feeds/refresh", { id: feed.id });
       const result = (out.results || [])[0] || {};
       if (result.status === "OK") toast(`${feed.name}: ${result.count ?? 0} items`);
+      else if (result.status === "DISABLED") toast(`${feed.name}: source is disabled`, "warn");
       else toast(`${feed.name}: ${result.error || result.status || "failed"}`, "error");
     } catch (err) {
       toast(err.message || "Feed test failed", "error");
