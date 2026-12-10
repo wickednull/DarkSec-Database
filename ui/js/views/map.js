@@ -1290,7 +1290,7 @@ export async function render(root, params = {}) {
             },
           },
             h("summary", { class: "row gap-6" },
-              h("span", { class: "tiny muted grow", text: `Log · ${job.log_lines ?? (job.log || []).length} line(s) · newest first` }),
+              h("span", { class: "tiny muted grow", text: "Download log" }),
               btn("COPY LOG", { size: "sm", tone: "ghost", onClick: (e) => {
                 e.preventDefault();
                 e.stopPropagation();

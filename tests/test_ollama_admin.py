@@ -24,6 +24,8 @@ def test_runtime_status_lists_curated_models(monkeypatch):
     assert status["path"] == ""
     assert len(status["models"]) == 4
     assert {m["name"] for m in status["models"]} >= {"llama3.2:3b", "llama3.1:8b"}
+    qwen = next(m for m in status["models"] if m["name"] == "qwen3.5:4b")
+    assert qwen["size"] == "~4.0 GB"
 
 
 def test_pull_requires_ollama(monkeypatch):

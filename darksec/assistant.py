@@ -938,6 +938,9 @@ def image_stream(db: Database, prompt: str, model: str | None = None,
                         "truncated": False, "note": "",
                         "total_duration": data.get("total_duration"),
                         "eval_count": data.get("eval_count"),
+                        "eval_duration": data.get("eval_duration"),
+                        "prompt_eval_count": data.get("prompt_eval_count"),
+                        "prompt_eval_duration": data.get("prompt_eval_duration"),
                         "tools": [], "created_at": utcnow(),
                     }
                     return
@@ -984,7 +987,10 @@ def image_generate(db: Database, prompt: str, model: str | None = None,
         "thinking": "", "thinking_present": False, "done": True,
         "done_reason": data.get("done_reason"), "truncated": False, "note": "",
         "total_duration": data.get("total_duration"),
-        "eval_count": data.get("eval_count"), "tools": [],
+        "eval_count": data.get("eval_count"),
+        "eval_duration": data.get("eval_duration"),
+        "prompt_eval_count": data.get("prompt_eval_count"),
+        "prompt_eval_duration": data.get("prompt_eval_duration"), "tools": [],
         "images": saved, "image_urls": [_image_url(p) for p in saved],
         "created_at": utcnow(),
     }
@@ -1361,7 +1367,7 @@ def _wants_time_context(query: str) -> bool:
     return bool(_TIME_HINTS.search(str(query or "")))
 
 
-def build_messages(db: Database, user_text: str, history: list[dict] | None = None, context: Any = None, images: list | None = None, include_tools: bool | None = None) -> list[dict]:
+def build_messages(db: Database, user_text: str, history: list[dict] | None = None, context: Any = None, images: list | None = None, include_tools: bool | None = None, max_chars: int | None = None, max_messages: int | None = None) -> list[dict]:
     cfg = _settings(db)
     if include_tools is None:
         include_tools = bool(cfg.get("tools", True))
@@ -1427,7 +1433,8 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
     msgs = [{"role": "system", "content": sys}]
 
     kept: list[dict] = []
-    budget = 6000
+    budget = max(1200, int(max_chars or 6000))
+    message_limit = max(2, int(max_messages or 8))
     for m in reversed((history or [])[-20:]):
         if not isinstance(m, dict):
             continue
@@ -1442,7 +1449,7 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
             break
         budget -= len(content)
         kept.append({"role": role, "content": content})
-        if len(kept) >= 8:
+        if len(kept) >= message_limit:
             break
     msgs.extend(reversed(kept))
 
@@ -2298,7 +2305,6 @@ def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, 
     use_model = (model or cfg["model"]).strip()
     if not use_model:
         raise ValueError("No Ollama model configured. Set assistant/ollama model in Settings.")
-    messages = build_messages(db, prompt, history=history, context=context, images=images, include_tools=bool(tools))
     use_think = bool(cfg.get("think", False)) if think is None else bool(think)
     # Tool schemas and tool results need headroom. A 4096-token context can be
     # completely consumed by the prompt before the model can emit a final
@@ -2307,6 +2313,15 @@ def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, 
     num_ctx = int(cfg["num_ctx"])
     if tools and num_ctx < 8192:
         num_ctx = 8192
+    # Keep the chat history inside the model's context window. ~2.6 chars per
+    # token is a conservative CPU-model estimate; the system prompt/tools and
+    # the answer need the rest of the window.
+    history_chars = max(1200, min(14000, int(num_ctx * 2.6)))
+    history_messages = 8 if num_ctx < 8192 else 16
+    messages = build_messages(db, prompt, history=history, context=context,
+                              images=images, include_tools=bool(tools),
+                              max_chars=history_chars,
+                              max_messages=history_messages)
     payload = {
         "model": use_model,
         "messages": messages,
@@ -2396,6 +2411,9 @@ def chat(db: Database, prompt: str, history: list[dict] | None = None, context: 
         "note": "Response truncated at the token limit. Increase Context tokens or Max reply tokens in Settings." if truncated else "",
         "total_duration": data.get("total_duration") if isinstance(data, dict) else None,
         "eval_count": data.get("eval_count") if isinstance(data, dict) else None,
+        "eval_duration": data.get("eval_duration") if isinstance(data, dict) else None,
+        "prompt_eval_count": data.get("prompt_eval_count") if isinstance(data, dict) else None,
+        "prompt_eval_duration": data.get("prompt_eval_duration") if isinstance(data, dict) else None,
         "tools": tool_events,
         "created_at": utcnow(),
     }
@@ -2509,6 +2527,9 @@ def chat_stream(db: Database, prompt: str, history: list[dict] | None = None, co
                 "note": "Response truncated at the token limit. Increase Context tokens or Max reply tokens in Settings." if done_data.get("done_reason") == "length" else "",
                 "total_duration": done_data.get("total_duration"),
                 "eval_count": done_data.get("eval_count"),
+                "eval_duration": done_data.get("eval_duration"),
+                "prompt_eval_count": done_data.get("prompt_eval_count"),
+                "prompt_eval_duration": done_data.get("prompt_eval_duration"),
                 "tools": tool_events,
                 "created_at": utcnow(),
             }

@@ -336,3 +336,28 @@ def test_image_mode_rejects_text_only_model(client, monkeypatch):
                     json={"prompt": "a lighthouse", "model": "llama", "mode": "image"})
     assert r.status_code == 400
     assert "image" in r.json()["detail"].lower()
+
+
+def test_assistant_rewind_removes_last_turn(client):
+    from darksec import server
+    from darksec.db import Database
+
+    if client.get("/api/settings").json().get("assistant_history_encrypted"):
+        import pytest
+        pytest.skip("rewind test uses plaintext history")
+    conv = client.post("/api/assistant/conversations", json={"title": "rewind test"}).json()
+    cid = conv["id"]
+    db = Database()
+    try:
+        server.history_add_message(db, None, cid, "user", "prompt", "[]", "test")
+        server.history_add_message(db, None, cid, "assistant", "reply", "[]", "test")
+    finally:
+        db.close()
+    try:
+        out = client.post(f"/api/assistant/conversations/{cid}/rewind")
+        assert out.status_code == 200
+        assert out.json()["removed"] == 2
+        items = client.get(f"/api/assistant/conversations/{cid}/messages").json()["items"]
+        assert items == []
+    finally:
+        client.delete(f"/api/assistant/conversations/{cid}")

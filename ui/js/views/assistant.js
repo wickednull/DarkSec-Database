@@ -1,13 +1,14 @@
 import { api, promptVaultUnlock } from "../api.js";
 import { store } from "../store.js";
 import { h, pageHead, panel, btn, input, textarea, field, select, badge, alertStrip, loading, toast, toggle, renderMarkdown, fmt, confirmDialog } from "../components.js";
+import { speakAnyText, stopSpeaking, isSpeaking, refreshTtsRuntime } from "../voice.js";
 
 function csrfToken() {
   const m = document.cookie.match(/(?:^|;\s*)darksec_csrf=([^;]+)/);
   return m ? decodeURIComponent(m[1]) : "";
 }
 
-const chatSession = { conversationId: null, messages: [], selectedModel: "", think: null, includeContext: false, sending: false, creatingConversation: false, epoch: 0, abortController: null, pendingImages: [], recognizing: false, imageMode: null, capabilities: [], capsModel: "", autoRead: false };
+const chatSession = { conversationId: null, messages: [], selectedModel: "", think: null, includeContext: false, sending: false, creatingConversation: false, epoch: 0, abortController: null, pendingImages: [], recognizing: false, imageMode: null, capabilities: [], capsModel: "", autoRead: false, convFilter: "" };
 
 function nowTs() { return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
 
@@ -16,174 +17,6 @@ function prefGet(key, fallback = "") {
 }
 function prefSet(key, value) {
   try { localStorage.setItem(key, String(value)); } catch {}
-}
-
-// Browser-native speech: no server work, no model, no network. Long replies are
-// split into sentence-sized utterances because Chromium can drop very long ones.
-const speechState = { chunks: [], index: 0, active: false, onState: null, audio: null, audioUrl: null };
-const ttsRuntime = { piperAvailable: false, piperVoices: [] };
-function speechVoices() {
-  try { return window.speechSynthesis ? window.speechSynthesis.getVoices() || [] : []; } catch { return []; }
-}
-function preferredVoice() {
-  const name = prefGet("darksec.assistant.voice", "");
-  const list = speechVoices();
-  if (name) {
-    const match = list.find(v => v.name === name);
-    if (match) return match;
-  }
-  return null;
-}
-function speechText(text) {
-  return String(text || "")
-    .replace(/```[\s\S]*?```/g, " Code block omitted. ")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/https?:\/\/\S+/g, " link ")
-    .replace(/[#>*_|~]{2,}/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-function speechChunks(text) {
-  const clean = speechText(text);
-  if (!clean) return [];
-  const sentences = clean.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [clean];
-  const chunks = [];
-  let buf = "";
-  for (const sentence of sentences) {
-    const next = (buf ? `${buf} ${sentence}` : sentence).trim();
-    if (next.length > 240 && buf) { chunks.push(buf); buf = sentence.trim(); }
-    else buf = next;
-  }
-  if (buf) chunks.push(buf);
-  return chunks.slice(0, 150);
-}
-function notifySpeech(stateName) {
-  try { speechState.onState?.(stateName); } catch {}
-}
-function stopSpeaking() {
-  speechState.active = false;
-  speechState.chunks = [];
-  speechState.index = 0;
-  try { window.speechSynthesis?.cancel(); } catch {}
-  if (speechState.audio) {
-    try { speechState.audio.pause(); } catch {}
-    speechState.audio = null;
-  }
-  if (speechState.audioUrl) {
-    try { URL.revokeObjectURL(speechState.audioUrl); } catch {}
-    speechState.audioUrl = null;
-  }
-  notifySpeech("idle");
-}
-
-function browserCanSpeak() {
-  return !!window.speechSynthesis && speechVoices().length > 0;
-}
-
-function ttsChoice() {
-  return prefGet("darksec.assistant.ttsEngine", "auto");
-}
-
-async function speakServer(text, onState = null) {
-  const clean = speechText(text);
-  if (!clean) return false;
-  stopSpeaking();
-  speechState.active = true;
-  speechState.onState = onState;
-  notifySpeech("speaking");
-  try {
-    const headers = { "Content-Type": "application/json", "Accept": "audio/wav" };
-    const token = csrfToken();
-    if (token) headers["X-DarkSec-CSRF"] = token;
-    const engineChoice = prefGet("darksec.assistant.ttsEngine", "auto");
-    const usePiper = ttsRuntime.piperAvailable
-      && (engineChoice === "piper" || engineChoice === "auto");
-    const voice = usePiper
-      ? prefGet("darksec.assistant.piperVoice", ttsRuntime.piperVoices[0]?.id || "")
-      : [prefGet("darksec.assistant.sysVoice", "en"),
-         prefGet("darksec.assistant.sysVariant", "")].filter(Boolean).join("+");
-    const resp = await fetch("/api/assistant/tts", {
-      method: "POST", credentials: "same-origin", headers,
-      body: JSON.stringify({
-        text: clean,
-        engine: usePiper ? "piper" : "espeak",
-        voice,
-        rate: Number(prefGet("darksec.assistant.rate", "0.85")) || 0.85,
-      }),
-    });
-    if (!resp.ok) {
-      let detail = "";
-      try { const j = await resp.json(); detail = j?.detail || ""; } catch {}
-      throw new Error(detail || `System speech failed (${resp.status})`);
-    }
-    const blob = await resp.blob();
-    if (!speechState.active) return false;
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    speechState.audio = audio;
-    speechState.audioUrl = url;
-    audio.onended = () => stopSpeaking();
-    audio.onerror = () => { stopSpeaking(); toast("System speech playback failed", "warn"); };
-    await audio.play();
-    return true;
-  } catch (err) {
-    stopSpeaking();
-    toast(err?.message || "System speech unavailable. Install espeak-ng for local speech.", "error");
-    return false;
-  }
-}
-
-function waitForVoices(ms = 500) {
-  if (!window.speechSynthesis || speechVoices().length) return Promise.resolve(browserCanSpeak());
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      try { window.speechSynthesis.removeEventListener("voiceschanged", finish); } catch {}
-      resolve(speechVoices().length > 0);
-    };
-    try { window.speechSynthesis.addEventListener("voiceschanged", finish); } catch {}
-    setTimeout(finish, ms);
-  });
-}
-
-async function speakAnyText(text, onState = null) {
-  const choice = ttsChoice();
-  if (choice === "browser") return speakText(text, onState);
-  if (choice === "system" || choice === "piper") return speakServer(text, onState);
-  // Chrome can populate voices asynchronously; give it a moment before
-  // falling back so Windows/macOS do not get routed to a local engine needlessly.
-  return (await waitForVoices()) ? speakText(text, onState) : speakServer(text, onState);
-}
-function speakText(text, onState = null) {
-  if (!window.speechSynthesis) { toast("Text-to-speech not supported in this browser", "warn"); return false; }
-  stopSpeaking();
-  const chunks = speechChunks(text);
-  if (!chunks.length) return false;
-  speechState.chunks = chunks;
-  speechState.index = 0;
-  speechState.active = true;
-  speechState.onState = onState;
-  const voice = preferredVoice();
-  const rate = Math.max(0.6, Math.min(1.6, Number(prefGet("darksec.assistant.rate", "0.85")) || 0.85));
-  const next = () => {
-    if (!speechState.active) return;
-    if (speechState.index >= speechState.chunks.length) { stopSpeaking(); return; }
-    const utterance = new SpeechSynthesisUtterance(speechState.chunks[speechState.index++]);
-    if (voice) utterance.voice = voice;
-    utterance.rate = rate;
-    utterance.pitch = 1;
-    utterance.onend = () => next();
-    utterance.onerror = () => { if (speechState.active) next(); };
-    try { window.speechSynthesis.speak(utterance); } catch { stopSpeaking(); }
-  };
-  notifySpeech("speaking");
-  next();
-  return true;
 }
 
 async function timedGet(path, ms = 8000) {
@@ -315,6 +148,10 @@ export async function render(root) {
     title: "Delamain",
     actions: [
       focusBtn,
+      btn("VOICE", { icon: "volume-2", tone: "ghost", onClick: () => {
+        location.hash = "#/settings";
+        setTimeout(() => document.getElementById("set-voice")?.scrollIntoView({ block: "start" }), 350);
+      } }),
       btn("SETTINGS", { icon: "settings", tone: "ghost", onClick: () => { location.hash = "#/settings"; } }),
       btn("DETECT MODELS", { icon: "refresh", onClick: refreshModels }),
     ],
@@ -342,7 +179,34 @@ export async function render(root) {
   const delConvBtn = btn("DELETE", { size: "sm", tone: "danger", icon: "trash", onClick: () => deleteConversation() });
   const convState = h("div", { class: "col gap-6" });
   const convContainer = h("div", { class: "assistant-convbar" });
-  convContainer.append(convState, newConvBtn, renameConvBtn, saveChatBtn, delConvBtn);
+  let convItems = [];
+  const convFilter = input({ placeholder: "Filter conversations…", value: state.convFilter || "" });
+  convFilter.style.flex = "1 1 100%";
+  convFilter.addEventListener("input", () => {
+    state.convFilter = convFilter.value;
+    renderConvSelect();
+  });
+  const exportChatBtn = btn("EXPORT", { size: "sm", tone: "ghost", icon: "download", onClick: () => exportChat() });
+  convContainer.append(convState, convFilter, newConvBtn, renameConvBtn, saveChatBtn, exportChatBtn, delConvBtn);
+  function renderConvSelect() {
+    const query = String(state.convFilter || "").trim().toLowerCase();
+    const items = query
+      ? convItems.filter(c => String(c.title || "").toLowerCase().includes(query))
+      : convItems;
+    const old = convContainer.querySelector("select");
+    const opts = [
+      { value: "", label: items.length ? "Select conversation…" : (query ? "No matching conversations" : "No saved conversations") },
+      ...items.map(c => ({ value: String(c.id), label: `${c.title || "Chat"} (${c.msg_count || 0})` })),
+    ];
+    const sel = select(opts, state.conversationId ? String(state.conversationId) : "");
+    sel.addEventListener("change", () => {
+      const v = sel.value;
+      if (v) loadConversation(parseInt(v, 10));
+      else { state.conversationId = null; state.messages = []; transcript.replaceChildren(intro); }
+    });
+    if (old) old.replaceWith(sel);
+    else convContainer.insertBefore(sel, convFilter);
+  }
   async function saveChatToVault() {
     const msgs = (state.messages || []).filter((m) => m && (m.role === "user" || m.role === "assistant") && String(m.content || "").trim());
     if (!msgs.length) { toast("No chat messages to save", "warn"); return; }
@@ -360,6 +224,30 @@ export async function render(root) {
     } catch (e) {
       toast(e.message || "Unlock the vault to save chat history", "error");
     }
+  }
+
+  function exportChat() {
+    const msgs = (state.messages || []).filter(m => m && (m.role === "user" || m.role === "assistant"));
+    if (!msgs.length) { toast("No chat messages to export", "warn"); return; }
+    const current = convItems.find(c => String(c.id) === String(state.conversationId));
+    const title = String(current?.title || "Delamain chat");
+    const body = msgs.map((m) => {
+      const who = m.role === "user" ? "Operator" : "Delamain";
+      const imgs = Array.isArray(m.images) && m.images.length
+        ? `\n\nImages: ${m.images.join(", ")}` : "";
+      return `## ${who}${m.meta ? ` · ${m.meta}` : ""}\n\n${String(m.content || "")}${imgs}`;
+    }).join("\n\n---\n\n");
+    const text = `# ${title}\n\nExported ${new Date().toISOString()}\n\n${body}\n`;
+    const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${title.replace(/[^a-z0-9._-]+/gi, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "delamain-chat"}.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => { try { URL.revokeObjectURL(url); } catch {} }, 1000);
+    toast("Chat exported as Markdown", "ok");
   }
 
   const transcript = h("div", { class: "col gap-10 assistant-transcript" });
@@ -522,6 +410,7 @@ export async function render(root) {
   const sendBtn = btn("SEND", { icon: "arrow-right", tone: "primary", onClick: send });
   const cancelBtn = btn("CANCEL", { icon: "close", tone: "danger", onClick: cancelSend });
   cancelBtn.style.display = "none";
+  const regenerateBtn = btn("REGENERATE", { size: "sm", tone: "ghost", icon: "refresh", onClick: () => regenerateLast() });
   const clearBtn = btn("CLEAR", { icon: "trash", tone: "ghost", onClick: () => { state.messages = []; followBottom = true; transcript.replaceChildren(intro); pinBottom(true); } });
 
   const imageToggle = toggle("Image generation", !!state.imageMode, (v) => {
@@ -612,7 +501,7 @@ export async function render(root) {
     try { recognition.start(); } catch (e) { toast(e.message, "error"); }
   } });
   const speakBtn = btn("READ ALOUD", { size: "sm", icon: "volume-2", onClick: () => {
-    if (speechState.active) { stopSpeaking(); return; }
+    if (isSpeaking()) { stopSpeaking(); return; }
     const last = [...state.messages].reverse().find(m => m.role === "assistant");
     if (!last) { toast("No assistant message to read", "warn"); return; }
     speakAnyText(String(last.content || ""), (s) => {
@@ -629,6 +518,7 @@ export async function render(root) {
     state.sending = !!on;
     sendBtn.style.display = on ? "none" : "";
     cancelBtn.style.display = on ? "" : "none";
+    regenerateBtn.disabled = !!on;
     sendBtn.disabled = !!on;
   }
   function cancelSend() {
@@ -637,6 +527,7 @@ export async function render(root) {
 
   promptInput.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); send(); }
+    if (e.key === "Escape" && state.sending) { e.preventDefault(); cancelSend(); }
   });
 
   const statusBox = h("div", { class: "col gap-8" });
@@ -793,6 +684,48 @@ export async function render(root) {
     return wrap;
   }
 
+  function responseDetails(data) {
+    if (!data) return null;
+    const bits = [];
+    if (data.model) bits.push(`model ${data.model}`);
+    if (data.prompt_eval_count != null) bits.push(`prompt ${data.prompt_eval_count} tok`);
+    if (data.eval_count != null) bits.push(`${data.eval_count} tok out`);
+    if (data.eval_count && data.eval_duration) {
+      const rate = Number(data.eval_count) / (Number(data.eval_duration) / 1e9);
+      if (Number.isFinite(rate) && rate > 0) bits.push(`${rate.toFixed(1)} tok/s`);
+    }
+    if (data.total_duration) bits.push(`${(Number(data.total_duration) / 1e9).toFixed(1)}s`);
+    if (!bits.length) return null;
+    return h("details", { class: "small", style: { marginTop: "6px" } },
+      h("summary", { style: { cursor: "pointer", color: "var(--muted)" }, text: "Response details" }),
+      h("pre", { style: { margin: "6px 0 0", whiteSpace: "pre-wrap", color: "var(--muted)", fontSize: "11px" }, text: bits.join(" · ") }));
+  }
+
+  function enhanceCodeBlocks(box) {
+    if (!box) return;
+    for (const pre of box.querySelectorAll("pre")) {
+      if (pre.dataset.copyReady) continue;
+      const text = pre.textContent || "";
+      if (!text.trim()) continue;
+      pre.dataset.copyReady = "1";
+      pre.style.position = "relative";
+      const copy = btn("COPY", { size: "sm", tone: "ghost", icon: "copy", onClick: async (event) => {
+        event.stopPropagation();
+        try {
+          await navigator.clipboard.writeText(text);
+          toast("Code copied", "ok");
+        } catch {
+          toast("Could not copy code", "warn");
+        }
+      } });
+      copy.style.position = "absolute";
+      copy.style.top = "6px";
+      copy.style.right = "6px";
+      copy.style.opacity = ".9";
+      pre.appendChild(copy);
+    }
+  }
+
   function addMsg(role, content, meta = "", images = [], opts = {}) {
     const record = opts.record !== false;
     const ts = meta || nowTs();
@@ -818,6 +751,7 @@ export async function render(root) {
       } catch (e) {
         body.textContent = String(content || "(failed to render response)");
       }
+      enhanceCodeBlocks(body);
       box.appendChild(body);
       const saveBtn = btn("SAVE TO VAULT", { size: "sm", tone: "ghost", icon: "lock", onClick: async () => {
         try {
@@ -827,7 +761,15 @@ export async function render(root) {
         } catch (e) { toast(e.message || "Unlock the vault to save chat logs", "error"); }
       } });
       const readBtn = btn("READ", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => speakAnyText(String(content || "")) });
-      box.appendChild(h("div", { class: "row wrap gap-6 mt-6" }, readBtn, saveBtn));
+      const copyBtn = btn("COPY", { size: "sm", tone: "ghost", icon: "copy", onClick: async () => {
+        try {
+          await navigator.clipboard.writeText(String(content || ""));
+          toast("Reply copied", "ok");
+        } catch {
+          toast("Could not copy the reply", "warn");
+        }
+      } });
+      box.appendChild(h("div", { class: "row wrap gap-6 mt-6" }, readBtn, copyBtn, saveBtn));
     }
     const imgs = renderImages(images);
     if (imgs) box.appendChild(imgs);
@@ -942,6 +884,7 @@ export async function render(root) {
       const old = convContainer.querySelector("select");
       if (res?.locked || res?.unconfigured) {
         if (old) old.remove();
+        convFilter.style.display = "none";
         convState.style.display = "";
         convState.replaceChildren(h("div", { class: "callout small amber", text: res.error || "Encrypted chat history is unavailable." }));
         convState.appendChild(res.locked
@@ -953,25 +896,15 @@ export async function render(root) {
           : btn("OPEN SECURITY", { size: "sm", icon: "settings", onClick: () => { location.hash = "#/security"; } }));
         return;
       }
-      const items = res?.items || [];
+      convFilter.style.display = "";
+      convItems = res?.items || [];
       convState.replaceChildren();
       convState.style.display = "none";
       if (res?.encrypted) {
         convState.style.display = "";
         convState.appendChild(h("span", { class: "badge", text: "ENCRYPTED HISTORY" }));
       }
-      const opts = [
-        { value: "", label: items.length ? "Select conversation…" : "No saved conversations" },
-        ...items.map(c => ({ value: String(c.id), label: `${c.title || "Chat"} (${c.msg_count || 0})` })),
-      ];
-      const newSel = select(opts, state.conversationId ? String(state.conversationId) : "");
-      newSel.addEventListener("change", () => {
-        const v = newSel.value;
-        if (v) loadConversation(parseInt(v, 10));
-        else { state.conversationId = null; state.messages = []; transcript.replaceChildren(intro); }
-      });
-      if (old) old.replaceWith(newSel);
-      else convContainer.insertBefore(newSel, convContainer.firstChild);
+      renderConvSelect();
     } catch (e) { toast(e.message, "error"); }
   }
   await rebuildConvPicker();
@@ -986,7 +919,7 @@ export async function render(root) {
         h("div", { class: "row wrap gap-12 mt-6" }, ctxToggle, thinkToggle, imageToggle, autoReadToggle),
         imageOptionsDetails,
         h("div", { class: "row wrap gap-8 mt-6", style: { justifyContent: "flex-end" } },
-          attachBtn, cameraBtn, micBtn, speakBtn, clearBtn, cancelBtn, sendBtn)
+          attachBtn, cameraBtn, micBtn, speakBtn, regenerateBtn, clearBtn, cancelBtn, sendBtn)
       )
     )
   }));
@@ -1011,180 +944,21 @@ export async function render(root) {
     title: "Quick Prompts", icon: "cpu", cls: "assistant-side-panel",
     body: h("div", { class: "quick-grid" }, ...quick.map(([label, text]) => btn(label, { tone: "ghost", size: "sm", class: "quick-btn", onClick: () => { promptInput.value = text; promptInput.focus(); } })))
   }));
-  side.appendChild(panel({ title: "Model", icon: "cpu", cls: "assistant-side-panel", body: modelBox }));
-
-  const ttsStatus = await api.get("/api/assistant/tts/status").catch(() => null);
-  const ttsVoices = Array.isArray(ttsStatus?.voices) ? ttsStatus.voices : [];
-  const ttsVariants = Array.isArray(ttsStatus?.variants) ? ttsStatus.variants : [];
-  const piperInfo = ttsStatus?.piper || {};
-  const piperVoices = Array.isArray(piperInfo.voices) ? piperInfo.voices : [];
-  const piperReady = !!piperInfo.ready;
-  ttsRuntime.piperAvailable = piperReady;
-  ttsRuntime.piperVoices = piperVoices;
-  const serverEngine = String(store.settings?.assistant_tts_engine || "auto");
-  let enginePref = prefGet("darksec.assistant.ttsEngine", serverEngine);
-  if (!["auto", "browser", "piper", "system"].includes(enginePref)) enginePref = "auto";
-  if (enginePref === "piper" && !piperReady) enginePref = "auto";
-  const engineSel = select([
-    { value: "auto", label: "Auto (browser, else Piper/espeak)" },
-    { value: "browser", label: "Browser voices" },
-    ...(piperReady ? [{ value: "piper", label: "Piper neural (local)" }] : []),
-    { value: "system", label: "espeak-ng (system)" },
-  ], enginePref);
-  const serverPiper = String(store.settings?.assistant_piper_voice || "");
-  const preferredPiper = piperVoices.find(v => v.id === serverPiper)?.id
-    || piperVoices.find(v => v.id === "en_US-danny-low")?.id
-    || piperVoices.find(v => v.id === "en_US-joe-medium")?.id
-    || piperVoices.find(v => v.id === "en_US-lessac-medium")?.id
-    || piperVoices[0]?.id || "";
-  let piperVoicePref = prefGet("darksec.assistant.piperVoice", preferredPiper);
-  if (!piperVoices.some(v => v.id === piperVoicePref)) piperVoicePref = preferredPiper;
-  const piperVoiceSel = select(
-    piperVoices.length
-      ? piperVoices.map(v => ({ value: v.id, label: v.name || v.id }))
-      : [{ value: "", label: "No Piper voices found" }],
-    piperVoicePref
-  );
-  piperVoiceSel.disabled = !piperReady;
-  const serverSysVoice = String(store.settings?.assistant_sys_voice || "en");
-  let sysVoicePref = prefGet("darksec.assistant.sysVoice", serverSysVoice);
-  if (sysVoicePref !== "en" && !ttsVoices.some(v => v.id === sysVoicePref)) sysVoicePref = "en";
-  const sysVoiceSel = select([
-    { value: "en", label: "English (en)" },
-    ...ttsVoices.filter(v => v.id !== "en").map(v => ({ value: v.id, label: `${v.name || v.id} (${v.id})` })),
-  ], sysVoicePref);
-  const serverVariant = String(store.settings?.assistant_sys_variant || "");
-  let variantPref = prefGet("darksec.assistant.sysVariant", serverVariant);
-  if (variantPref && !ttsVariants.some(v => v.id === variantPref)) {
-    // Older builds stored display names (female3/demonic). They are invalid
-    // espeak identifiers; prefer the saved server value, else Default.
-    variantPref = ttsVariants.some(v => v.id === serverVariant) ? serverVariant : "";
-  }
-  const sysVariantSel = select([
-    { value: "", label: "Default" },
-    ...ttsVariants.map(v => ({ value: v.id, label: v.name || v.id })),
-  ], variantPref);
-  // Mirror the resolved defaults so speakServer (and the next boot) use the
-  // same values even before the operator changes anything.
-  prefSet("darksec.assistant.ttsEngine", engineSel.value);
-  prefSet("darksec.assistant.piperVoice", piperVoicePref);
-  prefSet("darksec.assistant.sysVoice", sysVoicePref);
-  prefSet("darksec.assistant.sysVariant", variantPref);
-  const ttsNote = piperReady
-    ? h("div", { class: "tiny muted", text: `Piper neural TTS ready: ${piperVoices.length} voice(s). ${ttsStatus?.engine || "espeak"} remains as fallback.` })
-    : ttsStatus?.available
-      ? h("div", { class: "tiny muted", text: `System TTS via ${ttsStatus.engine}; ${ttsVoices.length} voice(s), ${ttsVariants.length} style(s). ${piperInfo.error || "Install Piper for natural voices."}` })
-      : h("div", { class: "tiny amber", text: ttsStatus?.error || "No local speech engine. Install espeak-ng or Piper for speech when the browser has no voices." });
-
-  const voiceSel = select([{ value: "", label: "Loading browser voices…" }], prefGet("darksec.assistant.voice", ""));
-  const serverRate = Number(store.settings?.assistant_speech_rate);
-  const rateDefault = Number.isFinite(serverRate) ? String(serverRate) : "0.85";
-  const rateSel = select([
-    { value: "0.75", label: "Very slow (0.75×)" },
-    { value: "0.85", label: "Slow — default (0.85×)" },
-    { value: "1", label: "Normal (1×)" },
-    { value: "1.15", label: "Faster (1.15×)" },
-    { value: "1.3", label: "Fast (1.3×)" },
-  ], prefGet("darksec.assistant.rate", rateDefault));
-  if (![...rateSel.options].some(o => o.value === rateSel.value)) {
-    rateSel.value = "0.85";
-  }
-  prefSet("darksec.assistant.rate", rateSel.value);
-
-  function voicePatch() {
-    return {
-      assistant_tts_engine: engineSel.value || "auto",
-      assistant_piper_voice: piperVoiceSel.value || "",
-      assistant_speech_rate: Number(rateSel.value) || 0.85,
-      assistant_sys_voice: sysVoiceSel.value || "en",
-      assistant_sys_variant: sysVariantSel.value || "",
-    };
-  }
-  async function persistVoice(showToast = false) {
-    prefSet("darksec.assistant.ttsEngine", engineSel.value || "auto");
-    prefSet("darksec.assistant.piperVoice", piperVoiceSel.value || "");
-    prefSet("darksec.assistant.rate", rateSel.value || "0.85");
-    prefSet("darksec.assistant.sysVoice", sysVoiceSel.value || "en");
-    prefSet("darksec.assistant.sysVariant", sysVariantSel.value || "");
-    try {
-      await store.saveSettings(voicePatch());
-      if (showToast) toast("Voice settings saved for next start", "ok");
-    } catch (err) {
-      if (showToast) toast(err.message || "Could not save voice settings", "error");
-      else console.warn("voice settings save failed", err);
-    }
-  }
-  function forceEngine(value) {
-    engineSel.value = value;
-    prefSet("darksec.assistant.ttsEngine", value);
-  }
-  engineSel.addEventListener("change", () => persistVoice());
-  piperVoiceSel.addEventListener("change", () => {
-    prefSet("darksec.assistant.piperVoice", piperVoiceSel.value || "");
-    if (piperReady) forceEngine("piper");
-    persistVoice();
-  });
-  // Selecting an espeak voice/style means the operator wants to hear it, so
-  // switch away from Auto/Piper instead of silently ignoring the change.
-  sysVoiceSel.addEventListener("change", () => {
-    prefSet("darksec.assistant.sysVoice", sysVoiceSel.value || "en");
-    forceEngine("system");
-    persistVoice();
-  });
-  sysVariantSel.addEventListener("change", () => {
-    prefSet("darksec.assistant.sysVariant", sysVariantSel.value || "");
-    forceEngine("system");
-    persistVoice();
-  });
-  rateSel.addEventListener("change", () => persistVoice());
-  function fillVoiceSelect() {
-    const current = prefGet("darksec.assistant.voice", "");
-    voiceSel.replaceChildren(h("option", { value: "", text: "System default" }));
-    for (const v of speechVoices()) {
-      voiceSel.appendChild(h("option", { value: v.name, text: `${v.name}${v.lang ? ` · ${v.lang}` : ""}` }));
-    }
-    voiceSel.value = current;
-  }
-  voiceSel.addEventListener("change", () => prefSet("darksec.assistant.voice", voiceSel.value || ""));
-  let voicesChangedBound = false;
-  function bindVoicesChanged() {
-    if (voicesChangedBound || !window.speechSynthesis) return;
-    voicesChangedBound = true;
-    try { window.speechSynthesis.addEventListener("voiceschanged", fillVoiceSelect); } catch {}
-  }
-  fillVoiceSelect();
-  bindVoicesChanged();
+  refreshTtsRuntime();
   side.appendChild(panel({
-    title: "Voice", icon: "volume-2", cls: "assistant-side-panel",
+    title: "Model", icon: "cpu", cls: "assistant-side-panel",
     body: h("div", { class: "col gap-8" },
-      field("SPEECH ENGINE", engineSel, "Auto uses a browser voice when one is installed, otherwise Piper when ready, then espeak-ng."),
-      field("PIPER VOICE", piperVoiceSel, "Neural offline voice. Place .onnx + .onnx.json in fielddata/piper, ~/.local/share/piper/voices, or PIPER_VOICES."),
-      field("OUTPUT VOICE", voiceSel, "Browser voice. This list can be empty on minimal Chromium builds."),
-      field("SYSTEM VOICE", sysVoiceSel, "Used by espeak-ng/espeak; stays on this device."),
-      field("SYSTEM STYLE", sysVariantSel, "espeak-ng styles such as Adam, Alex, Female3 or Demonic. If a style falls back to Default, use English (en) or English (America) as the base. Piper voices are more natural still."),
-      field("SPEECH RATE", rateSel),
-      ttsNote,
-      h("div", { class: "row wrap gap-6" },
-        btn("SAVE VOICE", { size: "sm", tone: "primary", icon: "save", onClick: () => persistVoice(true) }),
-        btn("TEST VOICE", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => speakAnyText("NightWatch voice check. Delamain is ready.") }),
-        btn("STOP", { size: "sm", tone: "ghost", icon: "volume-x", onClick: stopSpeaking })),
-      h("div", { class: "tiny muted", text: "Voice choices save automatically to this browser and the app settings, and reload on the next start." }),
-      h("div", { class: "tiny muted", text: "MIC uses browser speech recognition where available; its offline behavior depends on the browser, so judge it against your OPSEC posture." }))
+      modelBox,
+      h("details", { class: "small" },
+        h("summary", { style: { cursor: "pointer", color: "var(--muted)" }, text: "Connection details" }),
+        h("div", { class: "mt-6" }, statusBox)),
+      h("div", { class: "tiny muted", text: "Voice, rate, Piper and espeak-ng configuration live in System Settings → Assistant." }),
+      btn("OPEN VOICE SETTINGS", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => {
+        location.hash = "#/settings";
+        setTimeout(() => document.getElementById("set-voice")?.scrollIntoView({ block: "start" }), 350);
+      } }))
   }));
-  side.appendChild(panel({ title: "Connection", icon: "info", cls: "assistant-side-panel", body: statusBox }));
-  // Capabilities are fetched after the composer exists so the image-mode
-  // toggle can be updated without touching uninitialized controls.
   loadCapabilities(state.selectedModel);
-
-  side.appendChild(panel({
-    title: "Local Setup", icon: "settings", cls: "assistant-side-panel",
-    body: h("div", { class: "col gap-6 small" },
-      h("div", { class: "muted", text: "1. Install/start Ollama locally." }),
-      h("div", { class: "muted", text: "2. Pull a model (example: `ollama pull llama3.2` or another model you trust)." }),
-      h("div", { class: "muted", text: "3. Vision models read attached images. Models reporting an image capability get a GENERATE mode and save their pictures locally. MIC uses browser recognition; READ uses a browser voice, Piper, or local espeak-ng." }),
-      h("div", { class: "callout amber tiny", text: "Safety: AI guidance can be wrong. Verify critical medical, navigation, legal, and hazard decisions against training, authoritative references, and real conditions." }),
-    )
-  }));
 
   async function createConversation() {
     if (state.creatingConversation) return;
@@ -1197,6 +971,8 @@ export async function render(root) {
       if (!c?.id) { toast(c?.error || "Could not create conversation", "warn"); return; }
       state.conversationId = c.id;
       state.messages = [];
+      state.convFilter = "";
+      convFilter.value = "";
       transcript.replaceChildren(intro);
       await rebuildConvPicker();
       const sel = convContainer.querySelector("select");
@@ -1249,6 +1025,50 @@ export async function render(root) {
     } catch (e) { toast(e.message, "error"); }
   }
 
+  async function regenerateLast() {
+    if (state.sending) return;
+    const msgs = state.messages || [];
+    if (!msgs.length || msgs[msgs.length - 1].role !== "assistant") {
+      toast("No completed assistant reply to regenerate", "warn");
+      return;
+    }
+    const assistantIndex = msgs.length - 1;
+    let userIndex = -1;
+    for (let i = assistantIndex - 1; i >= 0; i--) {
+      if (msgs[i].role === "user") { userIndex = i; break; }
+    }
+    if (userIndex < 0) {
+      toast("Could not find the prompt for that reply", "warn");
+      return;
+    }
+    const userMsg = msgs[userIndex];
+    if (Array.isArray(userMsg.images) && userMsg.images.length) {
+      toast("Regenerate is available for text-only turns for now", "warn");
+      return;
+    }
+    if (state.conversationId) {
+      try {
+        const out = await api.post(`/api/assistant/conversations/${state.conversationId}/rewind`, {});
+        if (out?.ok === false) {
+          toast(out.error || "Could not rewind the saved conversation", "warn");
+          return;
+        }
+      } catch (err) {
+        toast(err.message || "Could not rewind the saved conversation", "error");
+        return;
+      }
+    }
+    state.messages = msgs.slice(0, userIndex);
+    transcript.replaceChildren(intro);
+    for (const m of state.messages) {
+      addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false });
+    }
+    promptInput.value = String(userMsg.content || "");
+    state.pendingImages = [];
+    renderPreviews();
+    await send();
+  }
+
   async function send() {
     const text = (promptInput.value || "").trim();
     if (!text && state.pendingImages.length === 0) return;
@@ -1269,6 +1089,8 @@ export async function render(root) {
         const c = await api.post("/api/assistant/conversations", { title: (text || "Image chat").slice(0, 60) });
         if (c?.id) {
           state.conversationId = c.id;
+          state.convFilter = "";
+          convFilter.value = "";
           await rebuildConvPicker();
           const sel = convContainer.querySelector("select");
           if (sel) sel.value = String(c.id);
@@ -1300,8 +1122,21 @@ export async function render(root) {
     const epoch = state.epoch;
     setSending(true);
     try {
+      const firstTurn = (state.messages || []).length === 0;
       const priorHistory = (state.messages || []).slice(-12).map(m => ({ role: m.role, content: m.content }));
       addMsg("user", text || "(image)", nowTs(), state.pendingImages.slice(), { record: true });
+      if (firstTurn && state.conversationId) {
+        const existing = convItems.find(c => String(c.id) === String(state.conversationId));
+        const currentTitle = String(existing?.title || "");
+        const autoTitle = !currentTitle || currentTitle === "New chat"
+          || /^Chat \d{4}-\d{2}-\d{2}/.test(currentTitle);
+        if (autoTitle) {
+          const title = (text || "Image chat").slice(0, 60);
+          api.patch(`/api/assistant/conversations/${state.conversationId}`, { title })
+            .then(() => rebuildConvPicker())
+            .catch(() => {});
+        }
+      }
       const sentImages = state.pendingImages.slice();
       promptInput.value = "";
       state.pendingImages = [];
@@ -1447,6 +1282,7 @@ export async function render(root) {
             if (typeof html === "string") ui.body.innerHTML = html;
             else ui.body.textContent = finalContent;
           } catch { ui.body.textContent = finalContent; }
+          enhanceCodeBlocks(ui.body);
           const imageNode = renderImages(generatedImages);
           if (imageNode) ui.box.appendChild(imageNode);
           ui.meta.textContent = `${nowTs()}${truncNote}`;
@@ -1462,6 +1298,8 @@ export async function render(root) {
           }
           const toolNode = renderToolEvents(toolEvents);
           if (toolNode) ui.box.appendChild(toolNode);
+          const statsNode = responseDetails(doneData);
+          if (statsNode) ui.box.appendChild(statsNode);
           if (needsVaultUnlock(toolEvents)) {
             recoverVaultSave(toolEvents);
           }
@@ -1502,6 +1340,8 @@ export async function render(root) {
         }
         const toolNode = renderToolEvents(res?.tools);
         if (toolNode) { try { transcript.lastChild?.appendChild(toolNode); } catch {} }
+        const statsNode = responseDetails(res);
+        if (statsNode) { try { transcript.lastChild?.appendChild(statsNode); } catch {} }
         if (needsVaultUnlock(res?.tools)) {
           recoverVaultSave(res?.tools);
         }
@@ -1542,6 +1382,7 @@ export async function render(root) {
 
   // Restore sending UI state if a request is still in flight.
   if (state.sending) { try { setSending(true); } catch {} }
+  setTimeout(() => { try { promptInput.focus(); } catch {} }, 80);
 
   return () => {
     try { window.removeEventListener("darksec:assistant-update", onUpdate); } catch {}

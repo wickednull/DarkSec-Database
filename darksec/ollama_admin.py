@@ -35,8 +35,8 @@ CURATED_MODELS = [
      "note": "Quick answers on CPU-only laptops; the lightest useful default."},
     {"name": "llama3.1:8b", "size": "~4.7 GB", "label": "Balanced",
      "note": "Strong general writing and reasoning; plan for ~8 GB RAM."},
-    {"name": "qwen2.5:7b", "size": "~4.7 GB", "label": "Analytical",
-     "note": "Multilingual and methodical; slower without a GPU."},
+    {"name": "qwen3.5:4b", "size": "~4.0 GB", "label": "Analytical",
+     "note": "Multilingual and methodical; a 4B model that fits smaller machines better than a 7B."},
     {"name": "mistral:7b", "size": "~4.1 GB", "label": "Concise",
      "note": "Direct summaries and short answers with modest resources."},
 ]

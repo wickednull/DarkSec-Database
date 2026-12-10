@@ -180,6 +180,16 @@ def test_system_prompt_is_stable_and_volatile_context_is_separate(tmpdb):
     assert timed[-1]["role"] == "user"
 
 
+def test_build_messages_trims_history_to_the_context_budget(tmpdb):
+    history = [{"role": "user", "content": "x" * 1500} for _ in range(10)]
+    msgs = assistant.build_messages(tmpdb, "latest question", history=history,
+                                    max_chars=2000, max_messages=8)
+    assert msgs[-1] == {"role": "user", "content": "latest question"}
+    kept = [m for m in msgs if m["role"] in ("user", "assistant")
+            and m["content"] != "latest question"]
+    assert len(kept) <= 1
+
+
 def test_library_context_is_only_injected_for_document_questions(tmpdb):
     assert assistant._wants_library_context("how much water per day?") is False
     assert assistant._wants_library_context("according to the water manual, which filter?") is True

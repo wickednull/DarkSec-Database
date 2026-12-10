@@ -54,12 +54,12 @@ class Store {
     return settings;
   }
 
-  async saveSettings(patch) {
+  async saveSettings(patch, opts = {}) {
     const settings = await api.put("/api/settings", patch);
     this.state.settings = { ...this.state.settings, ...settings };
     setFormatPreferences(this.state.settings);
     this.state.opsec = !!settings.opsec_mode;
-    this.emit("settings");
+    if (!opts.silent) this.emit("settings");
     return settings;
   }
 

@@ -4145,6 +4145,35 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             out.append(item)
         return {"items": out, "encrypted": history_encrypted(d)}
 
+    @app.post("/api/assistant/conversations/{conv_id}/rewind")
+    def assistant_conversation_rewind(request: Request, conv_id: int):
+        """Remove the last assistant reply and its prompt so it can be re-run."""
+        d = db(request)
+        v = vault(request)
+        guard = history_guard(d, v)
+        if guard:
+            return guard
+        if not d.one("SELECT id FROM assistant_conversations WHERE id=?", (conv_id,)):
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        last = d.one("SELECT id, role FROM assistant_messages "
+                     "WHERE conversation_id=? ORDER BY id DESC LIMIT 1", (conv_id,))
+        if not last or last["role"] != "assistant":
+            raise HTTPException(status_code=400,
+                                detail="The last saved message is not an assistant reply")
+        ids = [last["id"]]
+        user = d.one("SELECT id FROM assistant_messages WHERE conversation_id=? "
+                     "AND role='user' AND id<? ORDER BY id DESC LIMIT 1",
+                     (conv_id, last["id"]))
+        if user:
+            ids.append(user["id"])
+        placeholders = ",".join("?" for _ in ids)
+        d.execute(f"DELETE FROM assistant_messages WHERE id IN ({placeholders})", ids)
+        d.execute("UPDATE assistant_conversations SET updated_at=? WHERE id=?",
+                  (utcnow(), conv_id))
+        d.audit("ASSISTANT_REWIND", f"conversation={conv_id} removed={len(ids)}")
+        return {"ok": True, "removed": len(ids),
+                "user_id": user["id"] if user else None}
+
     @app.delete("/api/assistant/conversations/{conv_id}")
     def assistant_conversation_delete(request: Request, conv_id: int):
         d = db(request)

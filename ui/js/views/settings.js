@@ -9,6 +9,7 @@ import {
   geocodedPositionMetadata, opsecActive,
 } from "./shared.js?v=opsec-1";
 import { soundCue, setSoundEnabled } from "../sound.js";
+import { voicePanel } from "../voice.js";
 
 export async function render(root) {
   root.replaceChildren(loading("LOADING CONFIGURATION"));
@@ -720,7 +721,7 @@ export async function render(root) {
   const assistantLibrary = checkbox("Auto-include library excerpts for manual/document questions", settings.assistant_library_context !== false);
   const assistantHistoryFilter = checkbox("Filter risky/refused topics from chat history", settings.assistant_history_filter !== false);
   const ollamaBase = input({ value: settings.ollama_base_url || "http://127.0.0.1:11434", placeholder: "http://127.0.0.1:11434" });
-  const ollamaModel = input({ value: settings.ollama_model || "", placeholder: "e.g. llama3.2, mistral, qwen2.5:7b" });
+  const ollamaModel = input({ value: settings.ollama_model || "", placeholder: "e.g. llama3.2, mistral, qwen3.5:4b" });
   const assistantTemp = input({ type: "number", step: "0.1", min: "0", max: "2", value: settings.assistant_temperature ?? 0.2 });
   const assistantTimeout = input({ type: "number", step: "1", min: "5", max: "1800", value: settings.assistant_timeout_sec ?? 300 });
   const assistantCtx = input({ type: "number", step: "512", min: "512", max: "32768", value: settings.assistant_num_ctx ?? 4096 });
@@ -1064,6 +1065,9 @@ export async function render(root) {
   addSectionHead("assistant");
   grid.appendChild(ollamaPanel);
   grid.appendChild(assistantPanel);
+  const voicePanelNode = await voicePanel();
+  grid.appendChild(voicePanelNode);
+  cleanups.push(() => voicePanelNode.__cleanup?.());
 
   async function saveAssistant() {
     activePersonality().prompt = assistantPrompt.value;
