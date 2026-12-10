@@ -1511,6 +1511,19 @@ def test_pwa_manifest_icons_and_service_worker_are_served(client):
     assert "skipWaiting" in worker.text
 
 
+def test_app_icon_has_transparent_round_corners(client):
+    import io
+    from PIL import Image
+
+    response = client.get("/ui/img/icon-192.png")
+    assert response.status_code == 200
+    image = Image.open(io.BytesIO(response.content)).convert("RGBA")
+    assert image.size == (192, 192)
+    for point in ((0, 0), (191, 0), (0, 191), (191, 191)):
+        assert image.getpixel(point)[3] == 0
+    assert image.getpixel((96, 96))[3] == 255
+
+
 def test_defcon_failure_marks_cached_value_stale_and_backs_off(monkeypatch):
     import time
     from darksec import defcon
