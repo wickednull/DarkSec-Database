@@ -21,7 +21,7 @@ function csrfToken() {
 
 // Browser-native speech needs no server work or model. Long replies are split
 // into sentence-sized utterances because Chromium can drop very long ones.
-const speechState = { chunks: [], index: 0, active: false, onState: null, audio: null, audioUrl: null };
+const speechState = { chunks: [], index: 0, active: false, onState: null, audio: null, audioUrl: null, controller: null };
 export const ttsRuntime = { piperAvailable: false, piperVoices: [], checked: false, status: null };
 
 export function speechVoices() {
@@ -70,8 +70,41 @@ function speechChunks(text) {
   return chunks.slice(0, 150);
 }
 
+function syncSpeechStop(stateName) {
+  const button = document.getElementById("speechStopBtn");
+  if (!button) return;
+  const speaking = stateName === "speaking";
+  button.style.display = speaking ? "" : "none";
+  button.setAttribute("aria-pressed", speaking ? "true" : "false");
+}
+
+function bindSpeechStop() {
+  const button = document.getElementById("speechStopBtn");
+  if (!button || button.dataset.bound) return;
+  button.dataset.bound = "1";
+  button.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    stopSpeaking();
+  });
+}
+
 function notifySpeech(stateName) {
+  bindSpeechStop();
+  syncSpeechStop(stateName);
   try { speechState.onState?.(stateName); } catch {}
+}
+
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bindSpeechStop, { once: true });
+  } else {
+    bindSpeechStop();
+  }
+  // A window-wide stop shortcut; it only acts while Delamain is speaking.
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && speechState.active) stopSpeaking();
+  });
 }
 
 export function isSpeaking() {
@@ -82,6 +115,10 @@ export function stopSpeaking() {
   speechState.active = false;
   speechState.chunks = [];
   speechState.index = 0;
+  if (speechState.controller) {
+    try { speechState.controller.abort(); } catch {}
+    speechState.controller = null;
+  }
   try { window.speechSynthesis?.cancel(); } catch {}
   if (speechState.audio) {
     try { speechState.audio.pause(); } catch {}
@@ -147,8 +184,11 @@ async function speakServer(text, onState = null) {
       "assistant_sys_variant", "");
     const rate = Number(prefOrSetting("darksec.assistant.rate",
       "assistant_speech_rate", "0.85")) || 0.85;
+    const controller = new AbortController();
+    speechState.controller = controller;
     const resp = await fetch("/api/assistant/tts", {
       method: "POST", credentials: "same-origin", headers,
+      signal: controller.signal,
       body: JSON.stringify({
         text: clean,
         engine: usePiper ? "piper" : "espeak",
@@ -162,6 +202,7 @@ async function speakServer(text, onState = null) {
       throw new Error(detail || `System speech failed (${resp.status})`);
     }
     const blob = await resp.blob();
+    if (speechState.controller === controller) speechState.controller = null;
     if (!speechState.active) return false;
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
@@ -172,6 +213,7 @@ async function speakServer(text, onState = null) {
     await audio.play();
     return true;
   } catch (err) {
+    if (err?.name === "AbortError") return false;
     stopSpeaking();
     toast(err?.message || "System speech unavailable. Install espeak-ng or Piper for local speech.", "error");
     return false;

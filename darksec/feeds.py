@@ -1140,11 +1140,14 @@ def _refresh_gdelt(db: Database, row) -> list[dict]:
             kept.append(revalidated)
     # Build a useful window on first run; afterwards the 15-minute slices are
     # merged into the existing cache so the map does not blink empty.
-    slices = 4 if not kept else 2
+    # lastupdate.txt can advertise a slice GDELT has not published yet, and
+    # the bucket sometimes lags by an hour or more. Walk backwards through
+    # candidates until we have enough real slices; 404s are expected, not fatal.
+    wanted = 4 if not kept else 2
     fresh: list[dict] = []
     errors = []
     downloaded = 0
-    for url in _gdelt_export_urls(slices):
+    for url in _gdelt_export_urls(max(wanted, 32)):
         try:
             resp = requests.get(url, headers=UA, timeout=TIMEOUT)
             resp.raise_for_status()
@@ -1152,10 +1155,17 @@ def _refresh_gdelt(db: Database, row) -> list[dict]:
                 raw = archive.read(archive.namelist()[0]).decode("utf-8", "replace")
             downloaded += 1
             fresh.extend(_gdelt_conflict_items(list(csv.reader(io.StringIO(raw), delimiter="\t"))))
+            if downloaded >= wanted:
+                break
         except Exception as exc:
             errors.append(str(exc)[:120])
     if not fresh and not downloaded:
-        raise RuntimeError("GDELT export unavailable: " + ("; ".join(errors[:2]) or "download failed"))
+        if kept:
+            raise RuntimeError(
+                "GDELT has no published 15-minute slice in the last 8 hours "
+                "(provider delay); cached events retained")
+        raise RuntimeError("GDELT export unavailable: "
+                           + ("; ".join(errors[:2]) or "download failed"))
     merged = {item["id"]: item for item in kept}
     for item in fresh:
         merged[item["id"]] = item

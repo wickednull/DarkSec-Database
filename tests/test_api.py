@@ -949,6 +949,45 @@ def test_gdelt_wildfire_article_is_not_a_missile_strike():
     assert items == []
 
 
+def test_gdelt_refresh_skips_unpublished_slices(monkeypatch):
+    from darksec import feeds
+    import io
+    import zipfile
+    import requests
+
+    row = _gdelt_row(
+        "195",
+        "https://example.com/world/russia-launches-missile-strike-on-kyiv",
+        place="Kyiv, Ukraine",
+        actor1="RUSSIA",
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("20261111063000.export.CSV", "\t".join(row) + "\n")
+    payload = buf.getvalue()
+
+    class Good:
+        content = payload
+        def raise_for_status(self):
+            pass
+
+    calls = []
+
+    def fake_get(url, **kwargs):
+        calls.append(url)
+        if "missing" in url:
+            raise requests.HTTPError("404 Client Error")
+        return Good()
+
+    monkeypatch.setattr(feeds, "_gdelt_export_urls",
+                        lambda count: ["missing-newest", "missing-next", "good-1", "good-2"])
+    monkeypatch.setattr(feeds.requests, "get", fake_get)
+    items = feeds._refresh_gdelt(None, {"payload": "{}"})
+    assert items
+    assert any("missing-newest" in url for url in calls)
+    assert any("good-1" in url for url in calls)
+
+
 def test_gdelt_conflict_labels_use_source_headline():
     from darksec import feeds
 

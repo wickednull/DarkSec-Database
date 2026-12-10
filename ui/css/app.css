@@ -569,6 +569,10 @@ body.opsec .opsec-mask { -webkit-text-security: disc; }
 .icon-btn .ic { width: 16px; height: 16px; }
 .icon-btn:hover { color: var(--acc); border-color: var(--line); background: rgba(var(--acc-rgb), .06); }
 .icon-btn.danger:hover { color: var(--red); border-color: rgba(var(--red-rgb), .4); }
+.speech-stop { color: var(--amber); animation: speech-pulse 1.4s ease-in-out infinite; }
+.speech-stop:hover { color: var(--red); border-color: rgba(var(--red-rgb), .45); }
+@keyframes speech-pulse { 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .speech-stop { animation: none; } }
 .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
 .link-btn { background: none; border: 0; padding: 0; color: var(--acc); font-size: inherit; text-decoration: none; cursor: pointer; }
 .link-btn:hover { text-decoration: underline; }
@@ -2140,3 +2144,66 @@ html[data-scheme="light"] .update-log { background: rgba(0, 0, 0, .035); }
   background-size: 930px 640px;
   background-repeat: repeat;
 }
+
+/* ---------------------------------------------------------- network setup */
+.net-wizard .net-status {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: .08em;
+  color: var(--muted);
+  padding: 6px 0 2px;
+}
+.net-wizard .net-status.ok { color: var(--acc); }
+.net-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+.net-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+.net-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.net-row:hover, .net-row:focus-visible {
+  border-color: var(--line-hot);
+  background: var(--panel-3);
+}
+.net-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.net-ssid {
+  font-weight: 600;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.net-badges { display: flex; gap: 6px; flex-wrap: wrap; }
+.net-signal {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  flex: none;
+}
+.net-error { color: var(--red); font-size: 12px; min-height: 1em; }

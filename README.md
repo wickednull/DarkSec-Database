@@ -144,7 +144,9 @@ espeak-ng is formant synthesis, so it will always sound synthetic. Its **SYSTEM 
 
 **Danny is the default Piper voice**, with a slower **0.85×** speech rate by default (better intelligibility for the low-bandwidth voice). Joe and Lessac are one selection away. Voice, engine and rate choices save automatically to the app settings and the browser, and reload on the next start; **SAVE VOICE** forces an immediate save. This also works after clearing browser storage, because the app settings are stored server-side.
 
-**Chat controls** — filter saved conversations, export the current chat as Markdown, regenerate the last completed text reply (rewinds the saved turn and re-runs it), copy replies and code blocks, and open **Response details** for model, prompt/output tokens, tokens/sec and total time. `Esc` cancels an in-flight answer. Chat history is trimmed to fit the selected model’s context window, so small CPU models do not overflow. Regeneration is currently limited to text-only turns; image turns should be resent manually.
+**Chat controls** — filter saved conversations, export the current chat as Markdown, regenerate the last completed text reply (rewinds the saved turn and re-runs it), copy replies and code blocks, and open **Response details** for model, prompt/output tokens, tokens/sec and total time. `Esc` cancels an in-flight answer and also stops speech. Chat history is trimmed to fit the selected model’s context window, so small CPU models do not overflow. Regeneration is currently limited to text-only turns; image turns should be resent manually.
+
+While Delamain is speaking, a **stop-speaking icon appears in the top bar of every view**; click it to silence any browser or Piper/espeak playback. The Voice & speech panel and the chat READ/READ ALOUD controls also expose STOP.
 
 If you skipped or want more voices:
 
