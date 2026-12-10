@@ -78,7 +78,7 @@ export async function render(root, params = {}) {
     actions: [
       btn("REFRESH INTEL", { icon: "refresh", tone: "primary", onClick: refreshIntel }),
       btn("OPEN MAP", { icon: "map", onClick: () => { location.hash = "#/map"; } }),
-      btn("FEED HEALTH", { icon: "globe", tone: "ghost", onClick: () => { location.hash = "#/settings"; } }),
+      btn("FEED HEALTH", { icon: "globe", tone: "ghost", onClick: () => { location.hash = "#/settings?section=intel"; } }),
     ],
   }));
 
@@ -265,7 +265,7 @@ export async function render(root, params = {}) {
       cls: "span-2",
       tools: [
         btn("REFRESH ALL", { size: "sm", icon: "refresh", tone: "primary", onClick: refreshSources }),
-        btn("OPEN FEED HEALTH", { size: "sm", icon: "globe", tone: "ghost", onClick: () => { location.hash = "#/settings"; } }),
+        btn("OPEN FEED HEALTH", { size: "sm", icon: "globe", tone: "ghost", onClick: () => { location.hash = "#/settings?section=intel"; } }),
       ],
       body: buildSourceHealth(),
     }));

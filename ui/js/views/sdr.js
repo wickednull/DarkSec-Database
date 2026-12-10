@@ -129,7 +129,7 @@ export async function render(root, params = {}) {
       btn("CHECK HARDWARE", { icon: "refresh", onClick: () => rescan() }),
       btn("DIAGNOSE", { icon: "terminal", onClick: () => runDiagnose() }),
       btn("FIELD MANUAL", { icon: "book", onClick: () => { location.hash = "#/manual?doc=sdr"; } }),
-      btn("SETTINGS", { icon: "settings", tone: "ghost", onClick: () => { location.hash = "#/settings"; } }),
+      btn("SETTINGS", { icon: "settings", tone: "ghost", onClick: () => { location.hash = "#/settings?section=radio"; } }),
     ],
   }));
 
@@ -2519,7 +2519,7 @@ export async function render(root, params = {}) {
   if (!txEnabled) {
     txBody.appendChild(h("div", { class: "tx-warning",
       text: "TRANSMIT IS HARD-LOCKED. Enable it in Settings only after you have read the legal and RF-safety warnings and recorded the legal attestation." }));
-    txBody.appendChild(btn("OPEN TX GATE SETTINGS", { tone: "amber", icon: "settings", onClick: () => { location.hash = "#/settings"; } }));
+    txBody.appendChild(btn("OPEN TX GATE SETTINGS", { tone: "amber", icon: "settings", onClick: () => { location.hash = "#/settings?section=radio"; } }));
   } else {
     txBody.appendChild(h("div", { class: "tx-warning",
       text: "TX is armed. Replay only IQ you are authorised to transmit. Use a dummy load or shielded setup for testing, never an antenna indoors." }));

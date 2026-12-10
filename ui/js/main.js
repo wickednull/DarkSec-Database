@@ -734,6 +734,9 @@ function commandList() {
   commands.push(
     { type: "ACTION", title: "Search database", subtitle: "Records, documents, references, frequencies", icon: "search", run: () => openPalette({ search: true }) },
     { type: "ACTION", title: "Open Delamain", subtitle: "Local AI assistant (Ollama)", icon: "cpu", run: () => { location.hash = "#/assistant"; } },
+    { type: "ACTION", title: "Source health", subtitle: "Feed freshness and DEFCON cache", icon: "wifi", run: () => { location.hash = "#/settings?section=intel"; } },
+    { type: "ACTION", title: "Offline map settings", subtitle: "Tile sources, MBTiles and labels", icon: "map", run: () => { location.hash = "#/settings?section=maps"; } },
+    { type: "ACTION", title: "Radio & transmit settings", subtitle: "SDR gain and TX interlock", icon: "radio", run: () => { location.hash = "#/settings?section=radio"; } },
     { type: "ACTION", title: "New log entry", subtitle: "Record an observation", icon: "note", run: () => openRecordForm({ table: "log_entries" }) },
     { type: "ACTION", title: "New task", subtitle: "Add to mission list", icon: "check", run: () => openRecordForm({ table: "tasks" }) },
     { type: "ACTION", title: "New waypoint", subtitle: "Drop a coordinate", icon: "pin", run: () => openRecordForm({ table: "waypoints", defaults: currentPosition() }) },

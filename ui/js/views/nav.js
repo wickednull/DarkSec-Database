@@ -207,7 +207,7 @@ export async function render(root, params = {}) {
 
   /* ----------------------------------------------------------------- GPS */
   const openPhoneSetup = () => {
-    location.hash = "#/settings";
+    location.hash = "#/settings?section=position";
     toast("Open Position → Phone GPS · Browser to start a temporary phone fix", "warn");
   };
   const gpsOut = h("div", { class: "gps-box" }, h("div", { class: "small muted", text: "No GPS query yet. Uses local gpsd/gpspipe when installed, otherwise a fresh phone browser fix if a session is active." }));

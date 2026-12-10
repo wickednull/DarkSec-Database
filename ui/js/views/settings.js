@@ -11,7 +11,7 @@ import {
 import { soundCue, setSoundEnabled } from "../sound.js";
 import { voicePanel } from "../voice.js";
 
-export async function render(root) {
+export async function render(root, params = {}) {
   root.replaceChildren(loading("LOADING CONFIGURATION"));
   let status;
   try {
@@ -77,11 +77,24 @@ export async function render(root) {
     }
   }
 
-  function jumpToSection(id) {
+  function jumpToSection(id, { instant = false } = {}) {
     const target = document.getElementById(`set-${id}`);
     if (!target) return;
     setActiveSection(id);
-    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    const host = scrollHost || document.scrollingElement;
+    if (!host) return;
+    const top = Math.max(0,
+      target.getBoundingClientRect().top - host.getBoundingClientRect().top + host.scrollTop - 12);
+    try {
+      if (instant) {
+        const previous = host.style.scrollBehavior;
+        host.style.scrollBehavior = "auto";
+        host.scrollTo({ top, behavior: "auto" });
+        host.style.scrollBehavior = previous;
+      } else {
+        host.scrollTo({ top, behavior: "smooth" });
+      }
+    } catch { host.scrollTop = top; }
   }
 
   for (const section of SETTINGS_SECTIONS) {
@@ -2975,6 +2988,13 @@ export async function render(root) {
         h("div", { class: "tiny muted", text: "“When the Grid goes Dark, we will be there.”" }),
         h("div", { class: "tiny dim", text: "Local-only build: operator data, maps and local models stay on this device." }))),
   }));
+
+  // Deep links such as #/settings?section=intel jump straight to a section
+  // instead of dropping the operator at the top of a long settings page.
+  const requestedSection = String(params.section || params.tab || "").trim();
+  if (requestedSection && sectionsById[requestedSection]) {
+    setTimeout(() => { if (!disposed) jumpToSection(requestedSection, { instant: true }); }, 120);
+  }
 
   return () => {
     disposed = true;

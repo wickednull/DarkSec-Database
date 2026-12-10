@@ -1464,6 +1464,12 @@ body.map-fullscreen-lock { overflow: hidden; }
   .toast-stack { bottom: 30px; }
   .stat-value { font-size: 20px; }
   .hero-copy h2 { font-size: 21px; }
+  .view-head { gap: 10px; }
+  .view-actions { width: 100%; }
+  .view-actions .btn { flex: 1 1 auto; justify-content: center; }
+  .panel-head { flex-wrap: wrap; }
+  .panel-head .sub { flex: 1 1 100%; order: 3; white-space: normal; }
+  .panel-tools { margin-left: auto; }
 }
 
 @media (prefers-reduced-motion: reduce) {

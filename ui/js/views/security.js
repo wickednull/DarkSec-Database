@@ -428,8 +428,8 @@ async function opsecSection(root) {
     controls.appendChild(row);
   }
   controls.appendChild(h("div", { class: "row wrap mt-10" },
-    btn("SYSTEM SETTINGS", { size: "sm", icon: "settings", onClick: () => { location.hash = "#/settings"; } }),
-    btn("CHANGE VAULT TIMEOUT", { size: "sm", icon: "clock", onClick: () => { location.hash = "#/settings"; } })));
+    btn("SYSTEM SETTINGS", { size: "sm", icon: "settings", onClick: () => { location.hash = "#/settings?section=system"; } }),
+    btn("CHANGE VAULT TIMEOUT", { size: "sm", icon: "clock", onClick: () => { location.hash = "#/settings?section=system"; } })));
   grid.appendChild(panel({ title: "Display & posture controls", sub: "Local preferences", icon: "eye", body: controls }));
 
   const guidance = h("div", { class: "col" });

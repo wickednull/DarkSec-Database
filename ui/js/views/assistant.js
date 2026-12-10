@@ -149,10 +149,10 @@ export async function render(root) {
     actions: [
       focusBtn,
       btn("VOICE", { icon: "volume-2", tone: "ghost", onClick: () => {
-        location.hash = "#/settings";
+        location.hash = "#/settings?section=assistant";
         setTimeout(() => document.getElementById("set-voice")?.scrollIntoView({ block: "start" }), 350);
       } }),
-      btn("SETTINGS", { icon: "settings", tone: "ghost", onClick: () => { location.hash = "#/settings"; } }),
+      btn("SETTINGS", { icon: "settings", tone: "ghost", onClick: () => { location.hash = "#/settings?section=assistant"; } }),
       btn("DETECT MODELS", { icon: "refresh", onClick: refreshModels }),
     ],
   });
@@ -954,7 +954,7 @@ export async function render(root) {
         h("div", { class: "mt-6" }, statusBox)),
       h("div", { class: "tiny muted", text: "Voice, rate, Piper and espeak-ng configuration live in System Settings → Assistant." }),
       btn("OPEN VOICE SETTINGS", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => {
-        location.hash = "#/settings";
+        location.hash = "#/settings?section=assistant";
         setTimeout(() => document.getElementById("set-voice")?.scrollIntoView({ block: "start" }), 350);
       } }))
   }));
