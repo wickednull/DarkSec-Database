@@ -359,7 +359,14 @@ if [ "$DOCTOR_OK" -eq 0 ]; then
       LAUNCHER="$PWD/launch-web.sh"
     fi
     DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
-    if mkdir -p "$DESKTOP_DIR" 2>/dev/null; then
+    ICON_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
+    # Install a named icon rather than an absolute Icon= path. Icon-theme
+    # overlays (for example Daemon Icon Forge) cannot regenerate or override an
+    # absolute path and can keep serving a stale square copy after an update.
+    if mkdir -p "$DESKTOP_DIR" "$ICON_ROOT" 2>/dev/null; then
+      install -Dm644 "$PWD/ui/img/app-icon-1024.png" "$ICON_ROOT/1024x1024/apps/nightwatch.png" 2>/dev/null || true
+      install -Dm644 "$PWD/ui/img/icon-512.png" "$ICON_ROOT/512x512/apps/nightwatch.png" 2>/dev/null || true
+      install -Dm644 "$PWD/ui/img/icon-192.png" "$ICON_ROOT/192x192/apps/nightwatch.png" 2>/dev/null || true
       cat > "$DESKTOP_DIR/darksec-survival-db.desktop" <<EOF
 [Desktop Entry]
 Version=1.0
@@ -368,12 +375,15 @@ Name=NightWatch
 Comment=Offline-first field console
 Exec="$LAUNCHER"
 Path=$PWD
-Icon=$PWD/ui/img/app-icon-1024.png
+Icon=nightwatch
 Terminal=false
 Categories=Utility;
 StartupNotify=true
 EOF
       chmod +x "$DESKTOP_DIR/darksec-survival-db.desktop" 2>/dev/null || true
+      if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -f -t "$ICON_ROOT" >/dev/null 2>&1 || true
+      fi
       if command -v update-desktop-database >/dev/null 2>&1; then
         update-desktop-database "$DESKTOP_DIR" >/dev/null 2>&1 || true
       fi
