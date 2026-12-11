@@ -21,6 +21,24 @@ const TAB_ITEMS = [
   { id: "sensors", label: "AIR & SPACE" },
 ];
 
+/* Market trend pills: the arrow itself carries the direction colour so the
+   signal reads at a glance even when the theme accent is not green. */
+function marketSignal(m) {
+  const trend = m.trend === "up" || m.trend === "down" ? m.trend : "flat";
+  const arrow = trend === "up" ? "▲" : trend === "down" ? "▼" : "•";
+  const meaning = trend === "up" ? "rising" : trend === "down" ? "falling" : "flat";
+  const link = h("a", {
+    class: `badge market-signal ${trend}`,
+    href: m.url || "#",
+    target: "_blank",
+    rel: "noopener noreferrer",
+    title: `${m.label || "Signal"} ${m.value || ""} — ${meaning}`,
+  });
+  link.appendChild(h("span", { text: `${m.label || "Signal"} ${m.value || ""} ` }));
+  link.appendChild(h("span", { class: `market-arrow ${trend}`, "aria-label": meaning, text: arrow }));
+  return link;
+}
+
 export async function render(root, params = {}) {
   if (params.tab && TAB_ITEMS.some((t) => t.id === params.tab)) activeTab = params.tab;
   if (autoTimer) { clearInterval(autoTimer); autoTimer = null; }
@@ -172,8 +190,7 @@ export async function render(root, params = {}) {
       const mrow = h("div", { class: "row wrap gap-6 items-center" });
       mrow.appendChild(h("span", { class: "tiny muted", text: "MARKET SIGNALS" }));
       for (const m of markets) {
-        const arrow = m.trend === "up" ? "▲" : m.trend === "down" ? "▼" : "•";
-        mrow.appendChild(h("a", { class: "badge muted", href: m.url, target: "_blank", rel: "noopener noreferrer", text: `${m.label} ${m.value} ${arrow}` }));
+        mrow.appendChild(marketSignal(m));
       }
       body.appendChild(mrow);
     }
@@ -401,9 +418,8 @@ export async function render(root, params = {}) {
     if (!markets.length) return h("div", { class: "small muted", text: "No market signals parsed from the current-level page." });
     const list = h("div", { class: "col gap-6" });
     for (const m of markets) {
-      const arrow = m.trend === "up" ? "▲" : m.trend === "down" ? "▼" : "•";
       list.appendChild(h("div", { class: "row gap-8 items-center" },
-        h("a", { class: "badge muted", href: m.url, target: "_blank", rel: "noopener noreferrer", text: `${m.label} ${m.value} ${arrow}` }),
+        marketSignal(m),
         h("span", { class: "tiny muted", text: m.trend === "up" ? "rising" : m.trend === "down" ? "falling" : "flat" })));
     }
     return list;

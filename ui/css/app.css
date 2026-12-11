@@ -57,6 +57,7 @@
   --amber-rgb: 234, 180, 95;
   --red: #e86f6f;
   --red-rgb: 232, 111, 111;
+  --gain: #5fe0a0;
   --cyan: #6ccbe6;
   --cyan-rgb: 108, 203, 230;
   --violet: #b3a0e6;
@@ -627,6 +628,11 @@ body.opsec .opsec-mask { -webkit-text-security: disc; }
 .badge.cyan { color: var(--cyan); border-color: rgba(var(--cyan-rgb), .35); background: rgba(var(--cyan-rgb), .07); }
 .badge.muted { color: var(--muted); }
 .badge.solid { background: var(--acc); color: #03130a; border-color: var(--acc); font-weight: 700; }
+.market-signal { gap: 5px; }
+.market-arrow { font-size: 10px; font-weight: 700; line-height: 1; letter-spacing: 0; }
+.market-arrow.up { color: var(--gain); }
+.market-arrow.down { color: var(--red); }
+.market-arrow.flat { color: var(--muted-2); }
 .stat { padding: 11px 12px; border: 1px solid var(--line); background: rgba(255,255,255,.012); position: relative; min-width: 0; }
 .stat-label { color: var(--muted); font-size: 9px; letter-spacing: .14em; text-transform: uppercase; }
 .stat-value { font-family: var(--font-head); font-size: 24px; line-height: 1.15; color: var(--text-strong); margin-top: 2px; letter-spacing: .02em; }
@@ -1725,6 +1731,7 @@ body.map-fullscreen-lock { overflow: hidden; }
 html[data-scheme="light"] {
   --amber: #8a5a12; --amber-rgb: 138, 90, 18;
   --red: #a63a3a; --red-rgb: 166, 58, 58;
+  --gain: #1f7a4f;
   --cyan: #12697a; --cyan-rgb: 18, 105, 122;
   --violet: #624b96;
 }
