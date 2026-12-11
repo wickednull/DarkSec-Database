@@ -10,6 +10,7 @@ import {
 } from "./shared.js?v=opsec-1";
 import { soundCue, setSoundEnabled } from "../sound.js";
 import { voicePanel } from "../voice.js";
+import { downloadsWidget } from "./downloads.js?v=1";
 
 export async function render(root, params = {}) {
   root.replaceChildren(loading("LOADING CONFIGURATION"));
@@ -568,7 +569,7 @@ export async function render(root, params = {}) {
       h("div", { class: "settings-subhead", text: "Cache maintenance" }),
       cacheSummary,
       h("div", { class: "settings-actions" }, cacheRefresh, cacheCopy, cacheTransfer, cacheVerify, cacheClear, cacheDownload),
-      h("div", { class: "tiny muted", text: "Download progress, per-tile logs and cancel controls are in the Map → Downloads panel." }),
+      h("div", { class: "tiny muted", text: "Download progress, per-tile logs and cancel controls are shown in Active downloads below, in Map → Downloads, and in the global Downloads popup (Ctrl/⌘ + Shift + D)." }),
       mapVector,
       mapAutoPack,
       mapAutoResume,
@@ -582,6 +583,15 @@ export async function render(root, params = {}) {
   });
   addSectionHead("maps");
   grid.appendChild(mapPanel);
+  const activeDownloadsPanel = downloadsWidget({
+    title: "Active downloads",
+    sub: "Tile-cache progress while you work elsewhere",
+    cls: "span-2",
+    limit: 6,
+    pollMs: 2000,
+  });
+  grid.appendChild(activeDownloadsPanel);
+  cleanups.push(() => activeDownloadsPanel.destroy?.());
   loadLayers(layersBox);
   if (settings.mbtiles_path) checkMbtiles(settings.mbtiles_path);
   refreshCacheStatus(true);

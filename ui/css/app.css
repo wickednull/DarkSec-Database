@@ -835,6 +835,8 @@ body.map-fullscreen-lock { overflow: hidden; }
 .map-shell canvas.hover-intel { cursor: pointer; }
 .progress-track { height: 6px; border: 1px solid var(--line); background: rgba(255, 255, 255, .03); overflow: hidden; }
 .progress-track .bar { height: 100%; background: var(--acc); transition: width .25s linear; }
+.progress-track .bar.amber { background: var(--amber); }
+.progress-track .bar.red { background: var(--red); }
 .progress-track .bar.indeterminate {
   width: 35%;
   animation: mapLoadSlide 1.2s ease-in-out infinite;

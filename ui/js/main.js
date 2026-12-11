@@ -41,7 +41,7 @@ const ROUTES = {
   security: { title: "Security & Vault", group: "OPERATIONS", icon: "shield", load: lazyView(() => import("./views/security.js?v=opsec-1")) },
   logistics: { title: "Logistics", group: "OPERATIONS", icon: "box", load: lazyView(() => import("./views/logistics.js")) },
   weather: { title: "Weather & Environment", group: "OPERATIONS", icon: "cloud", load: lazyView(() => import("./views/weather.js?v=opsec-1")) },
-  settings: { title: "System Settings", group: "SYSTEM", icon: "settings", load: lazyView(() => import("./views/settings.js?v=cache-fix-4")) },
+  settings: { title: "System Settings", group: "SYSTEM", icon: "settings", load: lazyView(() => import("./views/settings.js?v=cache-fix-5")) },
 };
 
 const NAV_ORDER = [
@@ -286,6 +286,9 @@ function bindChrome() {
     } else if (e.key === "Escape") {
       closeSidebar();
       closePalette();
+    } else if (mod && e.shiftKey && e.key.toLowerCase() === "d" && !isTyping(e.target)) {
+      e.preventDefault();
+      openDownloadsPopup();
     } else if (e.key === "/" && !isTyping(e.target)) {
       e.preventDefault();
       openPalette({ search: true });
@@ -703,12 +706,22 @@ async function route() {
 
 /* --------------------------------------------------------------- palette */
 
+async function openDownloadsPopup() {
+  try {
+    const mod = await import("./views/downloads.js?v=1");
+    await mod.openDownloadsPopup();
+  } catch (err) {
+    toast(err.message || "Could not open active downloads", "error");
+  }
+}
+
 function openShortcutHelp() {
   const rows = [
     ["Ctrl / ⌘ + K", "Open the command palette"],
     ["/", "Search records, documents, references, frequencies"],
     ["?", "Show this shortcut list"],
     ["Esc", "Close the palette, dialog or sidebar"],
+    ["Ctrl / ⌘ + Shift + D", "Show active tile downloads"],
     ["F", "Toggle fullscreen (Map view)"],
   ];
   let m = null;
@@ -734,6 +747,7 @@ function commandList() {
   commands.push(
     { type: "ACTION", title: "Search database", subtitle: "Records, documents, references, frequencies", icon: "search", run: () => openPalette({ search: true }) },
     { type: "ACTION", title: "Open Delamain", subtitle: "Local AI assistant (Ollama)", icon: "cpu", run: () => { location.hash = "#/assistant"; } },
+    { type: "ACTION", title: "Active downloads", subtitle: "Tile-cache progress and controls", icon: "download", run: openDownloadsPopup },
     { type: "ACTION", title: "Source health", subtitle: "Feed freshness and DEFCON cache", icon: "wifi", run: () => { location.hash = "#/settings?section=intel"; } },
     { type: "ACTION", title: "Offline map settings", subtitle: "Tile sources, MBTiles and labels", icon: "map", run: () => { location.hash = "#/settings?section=maps"; } },
     { type: "ACTION", title: "Radio & transmit settings", subtitle: "SDR gain and TX interlock", icon: "radio", run: () => { location.hash = "#/settings?section=radio"; } },
