@@ -35,10 +35,12 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
 import requests
+from requests.adapters import HTTPAdapter
 from urllib.parse import quote_plus
 
 from . import config
@@ -147,7 +149,25 @@ ESTIMATED_TILE_KB = {
 }
 USER_AGENT = "DarkSec-FieldConsole/2.0 (offline survival map cache; +https://github.com/darksec)"
 REQUEST_TIMEOUT = 20
-MIN_REQUEST_INTERVAL = 0.12  # seconds between upstream requests
+MIN_REQUEST_INTERVAL = 0.12  # seconds between display-driven upstream requests
+# Bulk offline packs use a separate, per-source request budget and a small
+# worker pool. Providers differ: Esri/USGS tolerate a handful of parallel
+# readers, while OSM/OpenTopoMap are kept deliberately slow.
+BULK_DEFAULT_INTERVAL = 0.04
+BULK_INTERVALS = {
+    "esri_imagery": 0.04, "esri_street": 0.04,
+    "esri_labels_places": 0.04, "esri_labels_roads": 0.04,
+    "usgs_topo": 0.08, "usgs_imagery": 0.08,
+    "carto_dark": 0.05, "opentopomap": 0.25, "osm": 1.0,
+}
+BULK_REQUEST_TIMEOUT = 12
+BULK_DEFAULT_WORKERS = 4
+BULK_WORKERS = {
+    "esri_imagery": 6, "esri_street": 6,
+    "esri_labels_places": 6, "esri_labels_roads": 6,
+    "usgs_topo": 4, "usgs_imagery": 4,
+    "carto_dark": 4, "opentopomap": 2, "osm": 1,
+}
 # Ceiling for one offline pack, counted across every source in the job (a pack
 # with labels is three sources). It only exists to stop a mis-click from
 # queueing a continent-scale job; 150k tiles is roughly 2.7 GB on disk and a
@@ -589,6 +609,54 @@ def _throttle() -> None:
         _last_request_at = time.monotonic()
 
 
+# Bulk-download request state. The display hot path keeps the original
+# process-wide _throttle(); job workers get a per-source interval and a
+# per-thread requests.Session so parallel downloads reuse connections.
+_bulk_tls = threading.local()
+_bulk_last: dict[str, float] = {}
+_bulk_locks: dict[str, threading.Lock] = {}
+_bulk_locks_guard = threading.Lock()
+
+
+def _bulk_source_lock(source: str) -> threading.Lock:
+    with _bulk_locks_guard:
+        return _bulk_locks.setdefault(source, threading.Lock())
+
+
+def _bulk_throttle(source: str) -> None:
+    interval = BULK_INTERVALS.get(source, BULK_DEFAULT_INTERVAL)
+    with _bulk_source_lock(source):
+        now = time.monotonic()
+        wait = interval - (now - _bulk_last.get(source, 0.0))
+        if wait > 0:
+            time.sleep(wait)
+        _bulk_last[source] = time.monotonic()
+
+
+def _bulk_session() -> requests.Session:
+    session = getattr(_bulk_tls, "session", None)
+    if session is None:
+        session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=4, pool_maxsize=8)
+        session.mount("https://", adapter)
+        session.mount("http://", adapter)
+        _bulk_tls.session = session
+    return session
+
+
+def _fetch_for_job(z: int, x: int, y: int, source: str) -> Optional[bytes]:
+    """Run fetch_tile inside a job worker with bulk throttling/session reuse."""
+    _bulk_tls.source = source
+    try:
+        return fetch_tile(z, x, y, source)
+    finally:
+        _bulk_tls.source = None
+
+
+def _bulk_workers(sources: list[str]) -> int:
+    return max(1, max(BULK_WORKERS.get(src, BULK_DEFAULT_WORKERS) for src in sources))
+
+
 def _media_type(data: bytes, fallback: str) -> str:
     if data[:8] == b"\x89PNG\r\n\x1a\n":
         return "image/png"
@@ -624,20 +692,29 @@ def fetch_tile(z: int, x: int, y: int, source: str = DEFAULT_SOURCE) -> Optional
     if _CARTO_API_KEY and "cartocdn.com" in url:
         sep = "&" if "?" in url else "?"
         url = f"{url}{sep}key={quote_plus(_CARTO_API_KEY)}"
-    _throttle()
+    bulk_source = getattr(_bulk_tls, "source", None)
+    if bulk_source:
+        _bulk_throttle(source)
+    else:
+        _throttle()
     resp = None
     for attempt in range(FETCH_RETRIES + 1):
         try:
-            resp = requests.get(
+            getter = _bulk_session().get if bulk_source else requests.get
+            resp = getter(
                 url,
                 headers={"User-Agent": USER_AGENT, "Accept": "image/png,image/jpeg,image/*"},
-                timeout=(REQUEST_CONNECT_TIMEOUT, REQUEST_TIMEOUT),
+                timeout=(REQUEST_CONNECT_TIMEOUT,
+                         BULK_REQUEST_TIMEOUT if bulk_source else REQUEST_TIMEOUT),
             )
             break
         except Exception as exc:  # network down, DNS, timeout
             if attempt < FETCH_RETRIES and not _source_in_cooldown(source):
                 time.sleep(FETCH_RETRY_DELAY)
-                _throttle()
+                if bulk_source:
+                    _bulk_throttle(source)
+                else:
+                    _throttle()
                 continue
             _mark_source_failure(source, exc)
             return None
@@ -1500,75 +1577,121 @@ def _run_job(job: dict) -> None:
     failures = 0
     stalled_since = None
     last_progress = time.monotonic()
+    workers = _bulk_workers(sources)
+    executor = ThreadPoolExecutor(max_workers=workers,
+                                  thread_name_prefix=f"tile-dl-{job.get('id')}")
     try:
         i = start_at
         while i < len(tiles):
-            t = tiles[i]
-            source = t.get("source") or job["source"]
             if job.get("cancel"):
                 job["state"] = "cancelled"
                 _job_log(job, f"Cancelled at {i}/{len(tiles)} tiles.", "warn")
                 break
-            if not _pause_hold(job, source, stalled_since):
+            first_source = tiles[i].get("source") or job["source"]
+            if not _pause_hold(job, first_source, stalled_since):
                 if job.get("cancel") and job.get("state") == "running":
                     job["state"] = "cancelled"
                     _job_log(job, f"Cancelled at {i}/{len(tiles)} tiles.", "warn")
                 break
-            job["current"] = {"z": t["z"], "x": t["x"], "y": t["y"]}
-            if t["cached"]:
-                job["already_cached"] += 1
-                job["completed"] = i + 1
-                job["cursor"] = i + 1
+
+            batch = []
+            while i < len(tiles) and len(batch) < workers:
+                t = tiles[i]
+                source = t.get("source") or job["source"]
+                if t["cached"]:
+                    job["already_cached"] += 1
+                    job["completed"] = i + 1
+                    job["cursor"] = i + 1
+                    i += 1
+                    continue
+                batch.append((i, t, source))
+                i += 1
+            if not batch:
                 now = time.monotonic()
                 if job["completed"] % step == 0 or now - last_progress >= 2.0:
                     last_progress = now
                     _job_log(job, f"{job['completed']:,}/{len(tiles):,} · "
                                   f"{job['downloaded']:,} new · {job['already_cached']:,} cached")
                 _persist_job(job)
-                i += 1
                 continue
-            try:
-                data = fetch_tile(t["z"], t["x"], t["y"], source)
-            except TileBlocked as exc:
-                job["blocked"] = str(exc)
+
+            job["current"] = {"z": batch[0][1]["z"], "x": batch[0][1]["x"],
+                              "y": batch[0][1]["y"]}
+            futures = {
+                executor.submit(_fetch_for_job, t["z"], t["x"], t["y"], source):
+                    (idx, t, source)
+                for idx, t, source in batch
+            }
+            cache_failed: list[int] = []
+            blocked: TileBlocked | None = None
+            for future in as_completed(futures):
+                idx, t, source = futures[future]
+                try:
+                    data = future.result()
+                except TileBlocked as exc:
+                    blocked = exc
+                    continue
+                except TileCacheUnavailable as exc:
+                    cache_failed.append(idx)
+                    job["cache_hold"] = True
+                    job["cache_full"] = bool(getattr(exc, "full", False))
+                    if stalled_since is None:
+                        stalled_since = time.monotonic()
+                    job["cache_error"] = str(exc)
+                    continue
+                except Exception:
+                    data = None
+                if data:
+                    job["downloaded"] += 1
+                    job["bytes_added"] += len(data)
+                    failures = 0
+                    stalled_since = None
+                else:
+                    job["failed"] += 1
+                    failures += 1
+                    # Only a transport failure (which trips the source cooldown)
+                    # counts toward the "dead link" timer; a provider that simply
+                    # has no tile at this zoom is normal and must not park the pack.
+                    if _source_in_cooldown(source) and stalled_since is None:
+                        stalled_since = time.monotonic()
+                    if job["failed"] <= 5 or job["failed"] % 25 == 0:
+                        _job_log(job, f"Tile {t['z']}/{t['x']}/{t['y']} failed "
+                                      f"({job['failed']} total failures)", "warn")
+
+            if cache_failed:
+                # Do not charge cache failures as tile failures or skip the
+                # affected tiles. Rewind to the first one and hold the pack
+                # until the cache is writable again.
+                retry_at = min(cache_failed)
+                job["cursor"] = retry_at
+                job["completed"] = retry_at
+                _job_log(job, f"Cache write failed at tile {retry_at:,}; holding the pack.", "warn")
+                _persist_job(job, force=True)
+                i = retry_at
+                continue
+
+            if blocked is not None:
+                job["blocked"] = str(blocked)
                 job["state"] = "blocked"
-                _job_log(job, f"Provider blocked the download: {exc}", "error")
+                _job_log(job, f"Provider blocked the download: {blocked}", "error")
                 break
-            except TileCacheUnavailable as exc:
-                # Do not charge the tile as a failure or advance the cursor:
-                # hold the pack until the drive returns, then retry this tile.
-                job["cache_hold"] = True
-                job["cache_full"] = bool(getattr(exc, "full", False))
-                if stalled_since is None:
-                    stalled_since = time.monotonic()
-                job["cache_error"] = str(exc)
-                continue
-            if data:
-                job["downloaded"] += 1
-                job["bytes_added"] += len(data)
-                failures = 0
-                stalled_since = None
-            else:
-                job["failed"] += 1
-                failures += 1
-                # Only a transport failure (which trips the source cooldown)
-                # counts toward the "dead link" timer; a provider that simply
-                # has no tile at this zoom is normal and must not park the pack.
-                if _source_in_cooldown(source) and stalled_since is None:
-                    stalled_since = time.monotonic()
-                if job["failed"] <= 5 or job["failed"] % 25 == 0:
-                    _job_log(job, f"Tile {t['z']}/{t['x']}/{t['y']} failed "
-                                  f"({job['failed']} total failures)", "warn")
-                # Bail out fast when the network is clearly gone. The pause
-                # path above normally catches this first, so this only fires
-                # when the provider answers but sends nothing usable.
-                if failures >= 10 and job["downloaded"] == 0:
-                    job["error"] = "Upstream unreachable — no tiles downloaded. Check the connection."
-                    job["state"] = "error"
-                    _job_log(job, job["error"], "error")
-                    break
-            job["completed"] = i + 1
-            job["cursor"] = i + 1
+
+            if job.get("cancel"):
+                job["state"] = "cancelled"
+                _job_log(job, f"Cancelled at {i}/{len(tiles)} tiles.", "warn")
+                break
+
+            # Bail out fast when the network is clearly gone. The pause path
+            # above normally catches this first, so this only fires when the
+            # provider answers but sends nothing usable.
+            if failures >= 10 and job["downloaded"] == 0:
+                job["error"] = "Upstream unreachable — no tiles downloaded. Check the connection."
+                job["state"] = "error"
+                _job_log(job, job["error"], "error")
+                break
+
+            job["completed"] = i
+            job["cursor"] = i
             now = time.monotonic()
             if job["completed"] % step == 0 or now - last_progress >= 2.0:
                 last_progress = now
@@ -1576,12 +1699,14 @@ def _run_job(job: dict) -> None:
                               f"{job['downloaded']:,} new · {job['already_cached']:,} cached · "
                               f"{job['failed']:,} failed")
             _persist_job(job)
-            i += 1
     except Exception as exc:  # never leave a job stuck in "running"
         job["error"] = str(exc)
         job["state"] = "error"
         _job_log(job, f"Download error: {exc}", "error")
     finally:
+        # Finalize and persist before waiting for any in-flight batch. A
+        # RETRY can otherwise start while this thread is still shutting down
+        # its executor and race the previous attempt's final state write.
         state = job.get("state")
         if state == "running":
             job["state"] = state = "done"
@@ -1599,6 +1724,10 @@ def _run_job(job: dict) -> None:
                           f"{job['bytes_added'] / 1048576:.1f} MB", "success")
         _invalidate_stats()
         _persist_job(job, force=True)
+        try:
+            executor.shutdown(wait=True, cancel_futures=True)
+        except Exception:
+            pass
 
 
 def job_status(job_id: str) -> Optional[dict]:

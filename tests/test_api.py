@@ -1646,7 +1646,10 @@ def test_map_cache_job_retry_and_dismiss_contract(client, monkeypatch):
         assert retried.json()["attempts"] == 2
         state = _wait_tile_job(job["id"])
         assert state["state"] == "done"
-        assert state["downloaded"] == 40
+        # Parallel workers may have cached a few tiles before the first
+        # TileBlocked response stopped the batch. The retry must still cover
+        # every tile, so allow the first attempt's successes here.
+        assert state["downloaded"] >= 40
 
         assert client.delete(f"/api/map/cache/job/{job['id']}").status_code == 200
         assert client.delete(f"/api/map/cache/job/{job['id']}").status_code == 404
