@@ -41,7 +41,7 @@ const ROUTES = {
   security: { title: "Security & Vault", group: "OPERATIONS", icon: "shield", load: lazyView(() => import("./views/security.js?v=opsec-1")) },
   logistics: { title: "Logistics", group: "OPERATIONS", icon: "box", load: lazyView(() => import("./views/logistics.js")) },
   weather: { title: "Weather & Environment", group: "OPERATIONS", icon: "cloud", load: lazyView(() => import("./views/weather.js?v=opsec-1")) },
-  settings: { title: "System Settings", group: "SYSTEM", icon: "settings", load: lazyView(() => import("./views/settings.js?v=cache-fix-7")) },
+  settings: { title: "System Settings", group: "SYSTEM", icon: "settings", load: lazyView(() => import("./views/settings.js?v=cache-fix-8")) },
 };
 
 const NAV_ORDER = [

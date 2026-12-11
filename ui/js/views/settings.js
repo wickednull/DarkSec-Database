@@ -159,6 +159,28 @@ export async function render(root, params = {}) {
         h("p", { text: section.desc }))));
   }
 
+  function groupSettingsSections() {
+    // Turn the flat grid into one visual card per numbered section. The
+    // section header stays the scroll target and each group gets its own
+    // two-column panel row.
+    const grouped = document.createDocumentFragment();
+    let section = null;
+    let sectionGrid = null;
+    for (const child of [...grid.children]) {
+      if (child.classList.contains("settings-section-head")) {
+        section = h("section", { class: "settings-section" }, child);
+        sectionGrid = h("div", { class: "settings-section-grid" });
+        section.appendChild(sectionGrid);
+        grouped.appendChild(section);
+      } else if (sectionGrid) {
+        sectionGrid.appendChild(child);
+      } else {
+        grouped.appendChild(child);
+      }
+    }
+    grid.replaceChildren(grouped);
+  }
+
   /* ------------------------------------------------------------ identity */
   const callsign = input({ value: settings.callsign || "", maxlength: 40 });
   const team = input({ value: settings.team || "", maxlength: 80 });
@@ -3054,6 +3076,8 @@ export async function render(root, params = {}) {
         h("div", { class: "tiny muted", text: "“When the Grid goes Dark, we will be there.”" }),
         h("div", { class: "tiny dim", text: "Local-only build: operator data, maps and local models stay on this device." }))),
   }));
+
+  groupSettingsSections();
 
   // Deep links such as #/settings?section=intel jump straight to a section
   // instead of dropping the operator at the top of a long settings page.

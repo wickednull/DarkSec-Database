@@ -1437,7 +1437,7 @@ body.map-fullscreen-lock { overflow: hidden; }
   .settings-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .statusbar { grid-column: 1; }
   .hide-sm { display: none !important; }
-  .grid-2, .grid-3, .grid-4, .two-col, .three-col { grid-template-columns: 1fr; }
+  .grid-2, .grid-3, .grid-4, .two-col, .three-col, .settings-section-grid { grid-template-columns: 1fr; }
   .span-2, .span-3 { grid-column: auto; }
   .map-layout { grid-template-columns: 1fr; }
   .map-shell { height: 62vh; }
@@ -1815,9 +1815,19 @@ html[data-scheme="light"] .map-popup .btn:hover { color: #fff; }
 .so-value.green { color: var(--acc); }
 .so-value.amber { color: var(--amber); }
 .so-value.red { color: var(--red); }
-.settings-page .settings-grid { gap: 14px 16px; }
-.settings-page .settings-section-head { margin-top: 22px; }
-.settings-page .settings-section-head:first-child { margin-top: 4px; }
+.settings-page .settings-grid { display: flex; flex-direction: column; gap: 16px; }
+.settings-section {
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(255,255,255,.015), rgba(255,255,255,.004));
+}
+.settings-section-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px; padding: 14px; align-items: start;
+}
+.settings-page .settings-section-head {
+  margin: 0; padding: 11px 13px; align-items: center;
+  border-bottom: 1px solid var(--line); background: rgba(var(--acc-rgb), .025);
+}
 .settings-page .ss-index {
   min-width: 30px; height: 30px; display: grid; place-items: center;
   padding-top: 0; border: 1px solid rgba(var(--acc-rgb), .28);
@@ -1827,13 +1837,10 @@ html[data-scheme="light"] .map-popup .btn:hover { color: #fff; }
 .settings-page .ss-copy h2 { font-size: 14px; }
 .settings-page .settings-details > summary { padding: 8px 10px; }
 .settings-page .settings-actions { margin-top: 10px; }
-.settings-grid { align-items: start; }
 .settings-section-head {
-  grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 13px;
-  margin: 20px 0 0; padding: 9px 0 8px;
-  border-bottom: 1px solid var(--line); scroll-margin-top: 56px;
+  display: flex; align-items: flex-start; gap: 13px;
+  border-bottom: 1px solid var(--line); scroll-margin-top: 52px;
 }
-.settings-section-head:first-child { margin-top: 0; }
 .ss-index {
   min-width: 25px; padding-top: 2px; color: var(--acc);
   font-family: var(--font-head); font-size: 10px; letter-spacing: .16em;
