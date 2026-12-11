@@ -1,6 +1,6 @@
 {
   "name": "darksec-nightwatch",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "NightWatch — offline-first survival field console with document library, SDR, navigation and medical tools.",
   "main": "main.js",
   "private": true,
@@ -49,7 +49,6 @@
       "medical/**/*",
       "prepper/**/*",
       "water_food/**/*",
-      "isos/**/*",
       "!**/__pycache__/**",
       "!**/*.pyc",
       "!Books/**/*",

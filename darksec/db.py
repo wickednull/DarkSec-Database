@@ -6,6 +6,7 @@ library is indexed in a separate FTS5 table and can be rebuilt at any time.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -638,6 +639,25 @@ class Database:
                 self.fts_upsert(row["id"], row["name"], row["rel_path"],
                                 row["category"], "")
             self.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('library_pages_v1',?)",
+                         (utcnow(),))
+
+        # The isos/ folder only held stale rescue-image links and is no longer
+        # shipped. Forget any rows an older install indexed from it.
+        if self.one("SELECT 1 FROM meta WHERE key='library_drop_isos_v1'") is None:
+            iso_root = str((config.RESOURCE_ROOT / "isos").resolve())
+            prefix = iso_root.rstrip(os.sep) + os.sep
+            doomed = []
+            for row in self.query("SELECT id, path FROM library_docs"):
+                path = str(row["path"] or "")
+                if (path == iso_root or path.startswith(prefix)
+                        or path.startswith("isos" + os.sep) or path.startswith("isos/")):
+                    doomed.append(row["id"])
+            if doomed:
+                with self.transaction() as conn:
+                    for doc_id in doomed:
+                        conn.execute("DELETE FROM library_fts WHERE rowid=?", (doc_id,))
+                        conn.execute("DELETE FROM library_docs WHERE id=?", (doc_id,))
+            self.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('library_drop_isos_v1',?)",
                          (utcnow(),))
 
         # Auto-sync used to be an inert preference (the old build only fetched

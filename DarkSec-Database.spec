@@ -12,7 +12,6 @@ a = Analysis(
         ('./comms', 'comms'),
         ('./engineering', 'engineering'),
         ('./hacking', 'hacking'),
-        ('./isos', 'isos'),
         ('./libs', 'libs'),
         ('./manuals', 'manuals'),
         ('./maps', 'maps'),

@@ -212,7 +212,7 @@ fielddata/
 
 Set `DARKSEC_DATA` to relocate the whole writable tree (handy for a USB stick). `DARKSEC_LIBRARY` can add extra document roots separated by `:` (`;` on Windows).
 
-The document library is read from `chembio/`, `comms/`, `engineering/`, `hacking/`, `manuals/`, `medical/`, `prepper/`, `water_food/`, `maps/`, and `isos/`. The duplicate `Books/` tree is deliberately excluded. Add your own folders from the **Library → Library sources** panel; they are recorded in `fielddata/library_locations.json` and indexed in place, and the original folders are shown read-only and cannot be removed. Uploads and local file imports are copied into `fielddata/library/My Library/<collection>/`, so they can be deleted from the console without touching the original archive.
+The document library is read from `chembio/`, `comms/`, `engineering/`, `hacking/`, `manuals/`, `medical/`, `prepper/`, `water_food/`, and `maps/`. The duplicate `Books/` tree is deliberately excluded. Add your own folders from the **Library → Library sources** panel; they are recorded in `fielddata/library_locations.json` and indexed in place, and the original folders are shown read-only and cannot be removed. Uploads and local file imports are copied into `fielddata/library/My Library/<collection>/`, so they can be deleted from the console without touching the original archive.
 
 ### Offline map tiles
 

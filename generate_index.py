@@ -27,7 +27,6 @@ def generate_index():
         "medical": "First aid, hygiene, herbal medicine, and more",
         "prepper": "Security hardening, checklists, psychology",
         "water_food": "Preservation, canning, disinfection, hydroponics",
-        "isos": "Rescue/OS image links",
         "maps": "Land nav, celestial, USGS symbols",
         "hacking": "Hacking tools and guides"
     }

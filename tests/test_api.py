@@ -576,6 +576,33 @@ def test_library_add_path_and_prune_missing(client, tmp_path):
         client.delete("/api/library/locations", params={"path": str(folder)})
 
 
+def test_isos_folder_removed_from_library(tmp_path):
+    from darksec import config
+    from darksec.db import Database
+
+    assert not any(path.name == "isos" and path.parent == config.RESOURCE_ROOT
+                   for path in config.LIBRARY_ROOTS)
+
+    db_path = tmp_path / "isos-migration.db"
+    db = Database(str(db_path))
+    iso_doc = config.RESOURCE_ROOT / "isos" / "old-link.txt"
+    doc_id = db.insert("library_docs", {
+        "path": str(iso_doc), "name": "old-link.txt", "category": "ISOS",
+        "rel_path": "isos/old-link.txt", "size": 12, "mtime": 1,
+        "text": "obsolete", "chars": 8,
+    })
+    db.fts_upsert(doc_id, "old-link.txt", "isos/old-link.txt", "ISOS", "obsolete")
+    db.execute("DELETE FROM meta WHERE key='library_drop_isos_v1'")
+    db.close()
+
+    reopened = Database(str(db_path))
+    try:
+        assert reopened.one("SELECT 1 FROM library_docs WHERE id=?", (doc_id,)) is None
+        assert reopened.one("SELECT 1 FROM library_fts WHERE rowid=?", (doc_id,)) is None
+    finally:
+        reopened.close()
+
+
 # -------------------------------------------------------------------- vault
 def test_vault_lifecycle(client):
     assert client.get("/api/vault/status").json()["configured"] is False
@@ -2042,6 +2069,34 @@ def test_map_cache_jobs_summary_has_no_logs(client):
         assert "id" in job and "state" in job
 
 
+# --------------------------------------------------------------- network setup
+def test_network_setup_contract(client, monkeypatch):
+    from darksec import server
+
+    def fake_nmcli(args, timeout=20):
+        if "wifi" in args and "list" in args:
+            return "*:TestNet:82:WPA2\nTestNet:40:WPA2\nCafe:60:\n", ""
+        if "radio" in args:
+            return "enabled\n", ""
+        if "connect" in args:
+            return "Device 'wlan0' successfully activated with 'TestNet'.\n", ""
+        return "wlan0:wifi:disconnected:\n", ""
+
+    monkeypatch.setattr(server, "_nmcli", fake_nmcli)
+    status = client.get("/api/network/status").json()
+    assert status["available"] is True
+    assert status["connected"] is False
+    assert status["devices"][0]["device"] == "wlan0"
+
+    wifi = client.get("/api/network/wifi").json()
+    assert wifi["available"] is True
+    assert [n["ssid"] for n in wifi["networks"]] == ["TestNet", "Cafe"]
+
+    assert client.post("/api/network/connect", json={}).status_code == 400
+    connected = client.post("/api/network/connect",
+                            json={"ssid": "TestNet", "password": "secret"})
+    assert connected.status_code == 200
+    assert connected.json()["ok"] is True
 
 
 def test_map_estimate_accepts_antimeridian_bbox(client):

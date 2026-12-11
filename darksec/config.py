@@ -45,7 +45,6 @@ LIBRARY_ROOTS = [
     RESOURCE_ROOT / "prepper",
     RESOURCE_ROOT / "water_food",
     RESOURCE_ROOT / "maps",
-    RESOURCE_ROOT / "isos",
     DOC_BUNDLE_DIR,
 ]
 EXTRA_LIBRARY_ROOTS = [
