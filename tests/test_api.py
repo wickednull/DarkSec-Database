@@ -1605,6 +1605,54 @@ def test_map_download_refuses_pack_over_the_tile_limit(client):
     assert "limit" in detail and "label" in detail
 
 
+def _map_view_payload(name):
+    return {
+        "name": name,
+        "lat": 39.8283, "lon": -98.5795, "zoom": 5.5,
+        "pitch": 0, "bearing": 0, "renderer": "2d",
+        "thumbnail": "data:image/png;base64,AAAA",
+    }
+
+
+def test_saved_map_views_crud_and_pagination(client):
+    created = []
+    try:
+        for _ in range(12):
+            response = client.post("/api/map/views", json=_map_view_payload(_unique("view")))
+            assert response.status_code == 200
+            created.append(response.json()["item"]["id"])
+
+        page1 = client.get("/api/map/views", params={"limit": 10, "offset": 0}).json()
+        assert len(page1["items"]) == 10
+        assert page1["total"] >= 12
+        assert page1["max"] == 100
+        assert page1["items"][0]["thumbnail"].startswith("data:image/")
+
+        page2 = client.get("/api/map/views", params={"limit": 10, "offset": 10}).json()
+        assert page2["items"]
+
+        assert client.get("/api/map/views", params={"limit": 11}).status_code == 422
+        bad = _map_view_payload(_unique("bad-view"))
+        bad["thumbnail"] = ""
+        assert client.post("/api/map/views", json=bad).status_code == 400
+
+        removed_id = created.pop()
+        assert client.delete(f"/api/map/views/{removed_id}").status_code == 200
+        assert client.get(f"/api/map/views/{removed_id}").status_code == 404
+    finally:
+        for view_id in created:
+            client.delete(f"/api/map/views/{view_id}")
+
+
+def test_saved_map_views_clear_all(client):
+    response = client.post("/api/map/views", json=_map_view_payload(_unique("clear-view")))
+    assert response.status_code == 200
+    cleared = client.delete("/api/map/views")
+    assert cleared.status_code == 200
+    assert cleared.json()["removed"] >= 1
+    assert client.get("/api/map/views").json()["total"] == 0
+
+
 def test_map_estimate_reports_the_pack_limit(client):
     r = client.post("/api/map/cache/estimate", json={
         "lat_min": 51.274, "lat_max": 51.726, "lon_min": -0.481, "lon_max": 0.241,

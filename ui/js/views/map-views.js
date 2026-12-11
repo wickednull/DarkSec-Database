@@ -1,58 +1,13 @@
-/* Saved map views. Local-only: names, camera and optional 3D orientation are
-   stored in this browser's localStorage, not in the operator database. */
+/* Saved map views backed by the local database. Screenshots are captured from
+   the map canvas and stored as data URLs so the list and detail modal work
+   offline without touching the original map. */
+import { api } from "../api.js";
 import {
-  h, panel, btn, iconBtn, input, badge, toast, emptyState, confirmDialog, copyText,
+  h, panel, btn, iconBtn, input, badge, toast, modal, emptyState, loading,
+  confirmDialog, fmt,
 } from "../components.js";
 
-const KEY = "darksec.map.views.v1";
-const MAX_VIEWS = 20;
-
-function readViews() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || "[]");
-    if (!Array.isArray(raw)) return [];
-    return raw.filter((v) => v && Number.isFinite(Number(v.lat)) && Number.isFinite(Number(v.lon)));
-  } catch {
-    return [];
-  }
-}
-
-function writeViews(list) {
-  try { localStorage.setItem(KEY, JSON.stringify(list.slice(0, MAX_VIEWS))); }
-  catch { /* private mode or a full quota: saving is best-effort */ }
-}
-
-export function listMapViews() {
-  return readViews();
-}
-
-export function deleteMapView(id) {
-  writeViews(readViews().filter((v) => String(v.id) !== String(id)));
-}
-
-export function saveMapView(view, name) {
-  const lat = Number(view?.lat), lon = Number(view?.lon), zoom = Number(view?.zoom);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 85 || Math.abs(lon) > 180) {
-    throw new Error("The map does not have a valid centre to save.");
-  }
-  const list = readViews();
-  const cleanName = String(name || "").trim().slice(0, 60) || `View ${list.length + 1}`;
-  const item = {
-    id: (globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`),
-    name: cleanName,
-    lat: Number(lat.toFixed(5)),
-    lon: Number(lon.toFixed(5)),
-    zoom: Math.max(1, Math.min(22, Number.isFinite(zoom) ? zoom : 5)),
-    pitch: Math.max(0, Math.min(85, Number(view?.pitch) || 0)),
-    bearing: Number(view?.bearing) || 0,
-    renderer: view?.renderer === "gl" ? "gl" : "2d",
-    saved_at: new Date().toISOString(),
-  };
-  // Re-saving the same name updates that view instead of collecting duplicates.
-  const next = [item, ...list.filter((v) => String(v.name).toLowerCase() !== cleanName.toLowerCase())];
-  writeViews(next);
-  return item;
-}
+const PAGE_SIZE = 10;
 
 export function mapViewHash(view) {
   const params = new URLSearchParams({
@@ -68,84 +23,252 @@ export function mapViewHash(view) {
   return `#/map?${params.toString()}`;
 }
 
-export function mapViewsPanel({ getView, onRestore } = {}) {
-  const nameInput = input({ placeholder: "Name this view…", maxLength: 60, autocomplete: "off" });
+export function mapViewThumbnail(canvas, maxWidth = 480) {
+  try {
+    const width = Number(canvas?.width) || Number(canvas?.clientWidth) || 0;
+    const height = Number(canvas?.height) || Number(canvas?.clientHeight) || 0;
+    if (!width || !height) return "";
+    const scale = Math.min(1, maxWidth / width);
+    const thumb = document.createElement("canvas");
+    thumb.width = Math.max(1, Math.round(width * scale));
+    thumb.height = Math.max(1, Math.round(height * scale));
+    const ctx = thumb.getContext("2d");
+    ctx.drawImage(canvas, 0, 0, thumb.width, thumb.height);
+    return thumb.toDataURL("image/jpeg", 0.72);
+  } catch {
+    return "";
+  }
+}
+
+function viewMeta(view) {
+  const bits = [
+    view.renderer === "gl" ? "3D GL" : "2D",
+    `${Number(view.lat).toFixed(3)}, ${Number(view.lon).toFixed(3)}`,
+    `z${Number(view.zoom).toFixed(1)}`,
+  ];
+  if (view.renderer === "gl" && Number(view.pitch)) bits.push(`pitch ${Math.round(view.pitch)}°`);
+  return bits.join(" · ");
+}
+
+export function mapViewsPanel({ getView, getThumbnail, onRestore } = {}) {
+  const nameInput = input({ placeholder: "Name this view…", maxLength: 80, autocomplete: "off" });
   nameInput.style.flex = "1 1 auto";
   const listBox = h("div", { class: "col gap-6" });
+  const pager = h("div", { class: "row between items-center gap-6 mt-8" });
+  const clearBox = h("div", { class: "row gap-6 mt-10" });
+  let offset = 0;
+  let total = 0;
+  let maxViews = 100;
+  let items = [];
+  let busy = false;
   let panelNode = null;
 
-  function refresh() {
-    const views = listMapViews();
+  function updateSub() {
     const sub = panelNode?.querySelector(".panel-head .sub");
-    if (sub) sub.textContent = `${views.length} local bookmark(s)`;
-    listBox.replaceChildren();
-    if (!views.length) {
-      listBox.appendChild(emptyState("No saved views",
-        "Centre the map on an area, name it, then save. Views stay in this browser only.", "pin"));
-      return;
-    }
-    for (const v of views) {
-      const row = h("div", { class: "list-item" });
-      const main = h("div", { class: "li-main" });
-      main.appendChild(h("div", { class: "li-title", text: v.name }));
-      const bits = [
-        `${Number(v.lat).toFixed(3)}, ${Number(v.lon).toFixed(3)}`,
-        `z${Number(v.zoom).toFixed(1)}`,
-        v.renderer === "gl" ? "3D" : "2D",
-      ];
-      if (v.renderer === "gl" && Number(v.pitch)) bits.push(`pitch ${Math.round(v.pitch)}°`);
-      main.appendChild(h("div", { class: "li-sub", text: bits.join(" · ") }));
-      row.appendChild(main);
-      const tools = h("div", { class: "row gap-4 wrap" });
-      tools.appendChild(btn("GO", { size: "sm", tone: "primary", onClick: () => onRestore?.(v) }));
-      tools.appendChild(btn("LINK", {
-        size: "sm", tone: "ghost", onClick: () => {
-          const url = `${location.origin}${location.pathname}${mapViewHash(v)}`;
-          copyText(url);
-        },
-      }));
-      tools.appendChild(iconBtn("trash", `Delete ${v.name}`, async () => {
-        const ok = await confirmDialog({
-          title: "Delete saved view?",
-          message: `“${v.name}” will be removed from this browser. The map itself is unchanged.`,
-          confirmText: "DELETE", danger: true,
-        });
-        if (!ok) return;
-        deleteMapView(v.id);
-        refresh();
-        toast("Saved view deleted");
-      }));
-      row.appendChild(tools);
-      listBox.appendChild(row);
+    if (!sub) return;
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const page = Math.min(pages, Math.floor(offset / PAGE_SIZE) + 1);
+    sub.textContent = `${total} / ${maxViews} saved · page ${page} of ${pages}`;
+  }
+
+  async function load() {
+    if (busy) return;
+    busy = true;
+    listBox.replaceChildren(loading("READING SAVED VIEWS"));
+    try {
+      const out = await api.get(`/api/map/views?limit=${PAGE_SIZE}&offset=${offset}`);
+      items = out.items || [];
+      total = Number(out.total) || 0;
+      maxViews = Number(out.max) || 100;
+      if (!items.length && total > 0 && offset > 0) {
+        offset = Math.max(0, Math.floor((total - 1) / PAGE_SIZE) * PAGE_SIZE);
+        busy = false;
+        return load();
+      }
+      render();
+    } catch (err) {
+      listBox.replaceChildren(h("div", { class: "callout danger small",
+        text: err.message || "Could not read saved map views" }));
+      pager.replaceChildren();
+      clearBox.replaceChildren();
+    } finally {
+      busy = false;
     }
   }
 
-  const save = btn("SAVE VIEW", {
-    size: "sm", icon: "plus", tone: "primary",
-    onClick: () => {
-      try {
-        const item = saveMapView(getView?.() || {}, nameInput.value);
-        nameInput.value = "";
-        refresh();
-        toast(`Saved “${item.name}”`);
-      } catch (err) {
-        toast(err.message || "Could not save this view", "error");
-      }
-    },
-  });
+  function render() {
+    updateSub();
+    listBox.replaceChildren();
+    if (!items.length) {
+      listBox.appendChild(emptyState("No saved views",
+        "Centre the map on an area, name it, then save. Up to 100 views are stored locally.", "pin"));
+      pager.replaceChildren();
+      clearBox.replaceChildren();
+      return;
+    }
+    for (const view of items) listBox.appendChild(renderRow(view));
+
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const page = Math.min(pages, Math.floor(offset / PAGE_SIZE) + 1);
+    pager.replaceChildren(
+      btn("PREV", { size: "sm", tone: "ghost", disabled: offset <= 0, onClick: () => {
+        offset = Math.max(0, offset - PAGE_SIZE); load();
+      } }),
+      h("span", { class: "tiny muted", text: `PAGE ${page} / ${pages} · ${total} SAVED` }),
+      btn("NEXT", { size: "sm", tone: "ghost", disabled: offset + PAGE_SIZE >= total, onClick: () => {
+        offset += PAGE_SIZE; load();
+      } }),
+    );
+    clearBox.replaceChildren(
+      btn("CLEAR ALL SAVED VIEWS", { size: "sm", tone: "danger", icon: "trash", onClick: clearAll }),
+    );
+  }
+
+  function renderRow(view) {
+    const thumb = view.thumbnail
+      ? h("img", { class: "map-view-thumb", src: view.thumbnail, alt: "", loading: "lazy" })
+      : h("div", { class: "map-view-thumb empty", text: "NO IMG" });
+    const main = h("div", { class: "li-main" });
+    main.appendChild(h("div", { class: "li-title", text: view.name }));
+    main.appendChild(h("div", { class: "li-sub", text: viewMeta(view) }));
+    const del = iconBtn("trash", `Delete ${view.name}`, (e) => {
+      e?.stopPropagation?.();
+      deleteView(view);
+    });
+    const row = h("div", {
+      class: "list-item map-view-row",
+      role: "button",
+      tabindex: "0",
+      title: "Open saved view",
+      onClick: () => openView(view),
+      onKeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openView(view); } },
+    }, thumb, main, del);
+    del.addEventListener("click", (e) => e.stopPropagation());
+    return row;
+  }
+
+  function openView(view) {
+    let m = null;
+    const image = view.thumbnail
+      ? h("img", {
+        src: view.thumbnail,
+        alt: `Saved map view: ${view.name}`,
+        style: {
+          width: "100%", maxHeight: "46vh", objectFit: "contain",
+          background: "#020604", border: "1px solid var(--line)",
+        },
+      })
+      : h("div", { class: "callout small amber", text: "No screenshot was stored for this view." });
+    const rows = [
+      ["RENDERER", view.renderer === "gl" ? "3D GL" : "2D canvas"],
+      ["CENTRE", `${Number(view.lat).toFixed(5)}, ${Number(view.lon).toFixed(5)}`],
+      ["ZOOM", Number(view.zoom).toFixed(2)],
+      ["PITCH", `${Number(view.pitch || 0).toFixed(1)}°`],
+      ["BEARING", `${Number(view.bearing || 0).toFixed(1)}°`],
+      ["CREATED", view.created ? fmt.date(view.created) : "—"],
+      ["UPDATED", view.updated ? fmt.date(view.updated) : "—"],
+      ["VIEW ID", String(view.id)],
+    ];
+    const details = h("div", { class: "kv compact" },
+      ...rows.flatMap(([k, v]) => [h("span", { class: "k", text: k }), h("span", { class: "v", text: v })]));
+    const go = btn("GO TO VIEW", { icon: "map", tone: "primary", onClick: () => {
+      m?.close();
+      onRestore?.(view);
+    } });
+    const remove = btn("DELETE", { icon: "trash", tone: "danger", onClick: async () => {
+      const ok = await confirmDialog({
+        title: "Delete saved view?",
+        message: `“${view.name}” and its screenshot will be removed from the local database.`,
+        confirmText: "DELETE", danger: true,
+      });
+      if (!ok) return;
+      const removed = await deleteView(view, { confirm: false });
+      if (removed) m?.close();
+    } });
+    m = modal({
+      title: view.name,
+      sub: `SAVED MAP VIEW · ${view.renderer === "gl" ? "3D GL" : "2D"}`,
+      wide: true,
+      body: h("div", { class: "col gap-10" }, image, details),
+      actions: [go, remove, btn("CLOSE", { tone: "ghost", onClick: () => m?.close() })],
+    });
+  }
+
+  async function save() {
+    const view = getView?.();
+    if (!view) { toast("The map is not ready to save a view", "error"); return; }
+    const thumbnail = getThumbnail?.() || "";
+    if (!thumbnail) { toast("Could not capture a map screenshot", "error"); return; }
+    try {
+      await api.post("/api/map/views", {
+        name: nameInput.value,
+        lat: view.lat, lon: view.lon, zoom: view.zoom,
+        pitch: view.pitch || 0, bearing: view.bearing || 0,
+        renderer: view.renderer || "2d", thumbnail,
+      });
+      nameInput.value = "";
+      offset = 0;
+      toast("Map view saved");
+      await load();
+    } catch (err) {
+      toast(err.message || "Could not save map view", "error");
+    }
+  }
+
+  async function deleteView(view, { confirm = true } = {}) {
+    if (confirm) {
+      const ok = await confirmDialog({
+        title: "Delete saved view?",
+        message: `“${view.name}” and its screenshot will be removed from the local database.`,
+        confirmText: "DELETE", danger: true,
+      });
+      if (!ok) return false;
+    }
+    try {
+      await api.del(`/api/map/views/${encodeURIComponent(view.id)}`);
+      if (items.length === 1 && offset > 0) offset = Math.max(0, offset - PAGE_SIZE);
+      toast("Saved view deleted");
+      await load();
+      return true;
+    } catch (err) {
+      toast(err.message || "Could not delete saved view", "error");
+      return false;
+    }
+  }
+
+  async function clearAll() {
+    const ok = await confirmDialog({
+      title: "Clear all saved views?",
+      message: `Delete all ${total} saved map view(s) and their screenshots from the local database. This cannot be undone.`,
+      confirmText: "CLEAR ALL", danger: true,
+    });
+    if (!ok) return;
+    try {
+      const out = await api.del("/api/map/views");
+      toast(out.removed ? `Cleared ${out.removed} saved view(s)` : "No saved views to clear");
+      offset = 0;
+      await load();
+    } catch (err) {
+      toast(err.message || "Could not clear saved views", "error");
+    }
+  }
+
+  const saveBtn = btn("SAVE VIEW", { size: "sm", icon: "plus", tone: "primary", onClick: save });
   nameInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); save.click(); }
+    if (e.key === "Enter") { e.preventDefault(); save(); }
   });
 
-  refresh();
   panelNode = panel({
     title: "Saved Views",
-    sub: `${listMapViews().length} local bookmark(s)`,
+    sub: "0 / 100 saved · page 1 of 1",
     icon: "pin",
     body: h("div", { class: "col gap-8" },
-      h("div", { class: "row gap-6 items-center" }, nameInput, save),
+      h("div", { class: "row gap-6 items-center" }, nameInput, saveBtn),
       listBox,
-      h("div", { class: "tiny dim", text: "Saved views store the centre, zoom and 3D orientation in this browser. LINK copies a deep link that works on this device." })),
+      pager,
+      clearBox,
+      h("div", { class: "tiny dim", text: "Views and screenshots are stored in the local database. Click a view to inspect it, or GO to restore its camera." })),
   });
+  load();
   return panelNode;
 }

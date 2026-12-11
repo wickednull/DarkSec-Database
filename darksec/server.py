@@ -95,6 +95,8 @@ def _nmcli_fields(line: str) -> list[str]:
 
 
 APP_CODENAME = "NIGHTWATCH"
+MAX_MAP_VIEWS = 100
+MAX_MAP_VIEW_THUMBNAIL = 1_500_000
 COOKIE = "darksec_session"
 CSRF_COOKIE = "darksec_csrf"
 TX_ACK = "I AM RESPONSIBLE"
@@ -6438,6 +6440,90 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         if not job:
             raise HTTPException(status_code=404, detail="Unknown download job")
         return job
+
+    # ---------------------------------------------------------- saved map views
+    @app.get("/api/map/views")
+    def map_views_list(request: Request,
+                       limit: int = Query(10, ge=1, le=10),
+                       offset: int = Query(0, ge=0)):
+        d = db(request)
+        total = int(d.one("SELECT count(*) c FROM map_views")["c"])
+        rows = d.query(
+            "SELECT id,name,lat,lon,zoom,pitch,bearing,renderer,thumbnail,created,updated "
+            "FROM map_views ORDER BY updated DESC, id DESC LIMIT ? OFFSET ?",
+            (limit, offset),
+        )
+        return {"items": [dict(r) for r in rows], "total": total,
+                "limit": limit, "offset": offset, "max": MAX_MAP_VIEWS}
+
+    @app.post("/api/map/views")
+    def map_view_create(request: Request, payload: dict = Body(...)):
+        d = db(request)
+        name = str(payload.get("name") or "").strip()[:80]
+        require(bool(name), "Map view name is required")
+        try:
+            lat = float(payload.get("lat"))
+            lon = float(payload.get("lon"))
+            zoom = float(payload.get("zoom"))
+            pitch = float(payload.get("pitch") or 0)
+            bearing = float(payload.get("bearing") or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid map view coordinates")
+        require(-85 <= lat <= 85 and -180 <= lon <= 180, "Invalid map view centre", 400)
+        require(1 <= zoom <= 22, "Invalid map view zoom", 400)
+        require(0 <= pitch <= 85, "Invalid map view pitch", 400)
+        renderer = "gl" if str(payload.get("renderer") or "").lower() == "gl" else "2d"
+        thumbnail = str(payload.get("thumbnail") or "")
+        require(thumbnail.startswith("data:image/"), "A map view thumbnail is required", 400)
+        require(len(thumbnail) <= MAX_MAP_VIEW_THUMBNAIL, "Map view thumbnail is too large", 413)
+        now = utcnow()
+        existing = d.one("SELECT id, created FROM map_views WHERE lower(name)=lower(?)", (name,))
+        if existing:
+            view_id = int(existing["id"])
+            d.execute(
+                "UPDATE map_views SET name=?, lat=?, lon=?, zoom=?, pitch=?, bearing=?, "
+                "renderer=?, thumbnail=?, updated=? WHERE id=?",
+                (name, lat, lon, zoom, pitch, bearing, renderer, thumbnail, now, view_id),
+            )
+        else:
+            total = int(d.one("SELECT count(*) c FROM map_views")["c"])
+            require(total < MAX_MAP_VIEWS,
+                    f"Saved view limit reached ({MAX_MAP_VIEWS}); delete one first.", 409)
+            view_id = d.insert("map_views", {
+                "name": name, "lat": lat, "lon": lon, "zoom": zoom,
+                "pitch": pitch, "bearing": bearing, "renderer": renderer,
+                "thumbnail": thumbnail, "created": now, "updated": now,
+            })
+        d.audit("MAP_VIEW_SAVE", f"{view_id}: {name} ({renderer})",
+                request.client.host if request.client else "")
+        row = d.one("SELECT * FROM map_views WHERE id=?", (view_id,))
+        total = int(d.one("SELECT count(*) c FROM map_views")["c"])
+        return {"item": dict(row), "total": total}
+
+    @app.get("/api/map/views/{view_id}")
+    def map_view_get(request: Request, view_id: int):
+        row = db(request).one("SELECT * FROM map_views WHERE id=?", (view_id,))
+        require(bool(row), "Saved map view not found", 404)
+        return {"item": dict(row)}
+
+    @app.delete("/api/map/views")
+    def map_views_clear(request: Request):
+        d = db(request)
+        removed = int(d.one("SELECT count(*) c FROM map_views")["c"])
+        d.execute("DELETE FROM map_views")
+        d.audit("MAP_VIEW_CLEAR", f"removed={removed}",
+                request.client.host if request.client else "")
+        return {"removed": removed}
+
+    @app.delete("/api/map/views/{view_id}")
+    def map_view_delete(request: Request, view_id: int):
+        d = db(request)
+        row = d.one("SELECT name FROM map_views WHERE id=?", (view_id,))
+        require(bool(row), "Saved map view not found", 404)
+        d.execute("DELETE FROM map_views WHERE id=?", (view_id,))
+        d.audit("MAP_VIEW_DELETE", f"{view_id}: {row['name']}",
+                request.client.host if request.client else "")
+        return {"removed": True}
 
     def _bump_cache_generation(d) -> int:
         try:

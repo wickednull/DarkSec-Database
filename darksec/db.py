@@ -334,6 +334,20 @@ CREATE TABLE IF NOT EXISTS meta (
 
 -- Cached map overlay snapshots (wind/rain/cloud grids, operator-triggered refresh).
 -- Payload is JSON (GeoJSON FeatureCollection or {points:[...], meta:{...}}).
+CREATE TABLE IF NOT EXISTS map_views (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    zoom REAL NOT NULL,
+    pitch REAL DEFAULT 0,
+    bearing REAL DEFAULT 0,
+    renderer TEXT DEFAULT '2d',
+    thumbnail TEXT DEFAULT '',
+    created TEXT NOT NULL,
+    updated TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS map_overlay_cache (
     kind TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -415,12 +429,13 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_feeds_kind ON feeds(kind)",
     "CREATE INDEX IF NOT EXISTS idx_cctv_media_health_status ON cctv_media_health(status, updated_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_tile_jobs_updated ON tile_jobs(updated DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_map_views_updated ON map_views(updated DESC)",
 ]
 
 # Schema health is reported to the UI on startup. The app creates missing
 # tables itself, but a read-only/corrupt/partial database or a downgrade can
 # leave the schema incomplete; the operator needs a clear warning then.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 EXPECTED_TABLES = set(re.findall(r"CREATE\s+(?:VIRTUAL\s+)?TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)",
                                  SCHEMA, re.I))
 EXPECTED_INDEXES = set(re.findall(r"CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)",

@@ -11,7 +11,7 @@ import {
 import * as U from "../units.js";
 import { openRecordForm, deleteRecord } from "../records.js";
 import { downloadText, readTextFile, positionConfidence, opsecActive, fullscreenToggle } from "./shared.js?v=opsec-2";
-import { mapViewsPanel, mapViewHash } from "./map-views.js?v=1";
+import { mapViewsPanel, mapViewHash, mapViewThumbnail } from "./map-views.js?v=2";
 
 const R = 6371008.8;
 const TILE = 256;
@@ -152,7 +152,7 @@ export async function render(root, params = {}) {
   const want = params.renderer || params.mode || localStorage.getItem("darksec.map.renderer") || "2d";
   if (want === "gl" || want === "3d") {
     try { localStorage.setItem("darksec.map.renderer", "gl"); } catch {}
-    const mapGl = await import("./map-gl.js?v=glyph-4");
+    const mapGl = await import("./map-gl.js?v=glyph-5");
     return mapGl.render(root, { ...params, renderer: "gl" });
   }
   try { localStorage.setItem("darksec.map.renderer", "2d"); } catch {}
@@ -529,6 +529,7 @@ export async function render(root, params = {}) {
   side.appendChild(intelPanel);
   side.appendChild(mapViewsPanel({
     getView: () => ({ lat: view.lat, lon: view.lon, zoom: view.zoom, renderer: "2d" }),
+    getThumbnail: () => mapViewThumbnail(canvas),
     onRestore: (saved) => {
       if (saved.renderer === "gl") { location.hash = mapViewHash(saved); return; }
       view.lat = clamp(Number(saved.lat), -85, 85);
