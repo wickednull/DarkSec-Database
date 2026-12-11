@@ -101,6 +101,48 @@ def test_readiness_position_risk_scales_with_source(client):
         })
 
 
+def test_accept_stale_gps_fix_checks_location_and_resets_staleness(client):
+    from datetime import datetime, timedelta, timezone
+
+    keys = ("lat", "lon", "position_source", "position_updated_at", "position_fix_at",
+            "position_accepted_at", "position_stale_hours", "position_accept_radius_m")
+    original = client.get("/api/settings").json()
+    old = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    try:
+        assert client.put("/api/settings", json={
+            "lat": 39.5, "lon": -98.2,
+            "position_source": "gpsd",
+            "position_updated_at": old,
+            "position_fix_at": old,
+            "position_accepted_at": "",
+            "position_stale_hours": 6,
+            "position_accept_radius_m": 500,
+        }).status_code == 200
+
+        assert client.post("/api/position/accept-stale", json={}).status_code == 400
+        far = client.post("/api/position/accept-stale",
+                          json={"lat": 39.52, "lon": -98.2})
+        assert far.status_code == 409
+        assert "outside" in far.json()["detail"].lower()
+
+        near = client.post("/api/position/accept-stale",
+                           json={"lat": 39.5001, "lon": -98.2001})
+        assert near.status_code == 200
+        assert near.json()["accepted_at"]
+        accepted = client.get("/api/settings").json()["position_accepted_at"]
+        assert accepted
+
+        categories = client.get("/api/status").json()["readiness"]["categories"]
+        position_risk = next(c["risk"] for c in categories if c["category"] == "POSITION")
+        assert position_risk == 0
+
+        # Once accepted it is fresh again; a second acceptance must be refused.
+        assert client.post("/api/position/accept-stale",
+                           json={"confirmed": True}).status_code == 400
+    finally:
+        client.put("/api/settings", json={key: original[key] for key in keys if key in original})
+
+
 # ----------------------------------------------------------------- settings
 def test_settings_round_trip_and_validation(client):
     original = client.get("/api/settings").json()

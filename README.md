@@ -271,6 +271,8 @@ PYTHONPATH=. python3 tools/build_overview.py --max-zoom 5
 
 Navigation distinguishes a saved GPS fix, manually entered coordinate, and address-geocoded reference. None of them are presented as live tracking; GPS age and reported accuracy are shown where available.
 
+GPS/phone fixes are marked STALE after a configurable age (**Settings → Position → Fix validation**, default 6 hours; 0.25 = 15 minutes). If a saved fix is stale but you are still nearby, **ACCEPT STALE FIX** re-confirms it: the app compares against a fresh GPS/browser fix when one is available and refuses if it is outside the configured same-location radius (default 500 m). With no receiver available it asks for explicit operator confirmation instead. The original fix time is kept for provenance and the acceptance time is recorded separately, so the display says **GPS CONFIRMED** rather than pretending a new fix arrived.
+
 Settings can look up an address through OpenStreetMap Nominatim only after an explicit click. The exact query is sent to that public service, is not written to disk, and may remain in memory for up to 24 hours; lookup is blocked in OPSEC mode. Only selected coordinates are saved. Geocoded points have no GPS accuracy or elevation guarantee — verify the point against terrain and a paper map before relying on it. © OpenStreetMap contributors.
 
 Accepting a fresh phone fix updates the global grid/coordinate display and the position used by navigation, the map, almanac, and location-based intel. It also queues nearby Safecast and Open-Meteo refreshes when auto-sync is enabled.

@@ -2844,6 +2844,7 @@ def _store_phone_fix(d: Database, fix: dict) -> bool:
         "position_fix_at": fix_at,
         "position_accuracy_m": accuracy,
         "position_mode": 3,
+        "position_accepted_at": "",
     }
     with d.transaction() as conn:
         for key, value in patch.items():
@@ -4378,7 +4379,9 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                    "position_accuracy_m": (0, 100000),
                    "position_mode": (0, 3), "font_scale": (0.8, 1.5),
                    "critical_radius_km": (100, 10000), "lan_port": (1, 65535),
-                   "assistant_speech_rate": (0.6, 1.6)}
+                   "assistant_speech_rate": (0.6, 1.6),
+                   "position_stale_hours": (0.1, 168),
+                   "position_accept_radius_m": (10, 10000)}
         for key, value in payload.items():
             if key in numeric:
                 if key == "position_accuracy_m" and value is None:
@@ -4402,6 +4405,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                        "grid_format", "accent", "tile_source", "mbtiles_path", "map_cache_path", "dem_mbtiles_path",
                        "sdr_backend", "sdr_rtl_tcp_host", "sdr_server_bind", "sdr_direct_sampling", "adsb_host",
                        "dem_encoding", "epoch", "position_source", "position_updated_at", "position_fix_at",
+                       "position_accepted_at",
                        "ollama_base_url", "ollama_model", "assistant_keep_alive",
                        "assistant_tts_engine", "assistant_piper_voice",
                        "assistant_sys_voice", "assistant_sys_variant"):
@@ -7069,6 +7073,99 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                     "satellites": None, "source": "gpsd/gpspipe"}
         except Exception as exc:
             return {"available": True, "fix": False, "note": str(exc)[:300]}
+
+    @app.post("/api/position/accept-stale")
+    def position_accept_stale(request: Request, payload: dict = Body(default={})):
+        """Re-confirm a stale GPS/phone fix when the operator has not moved far.
+
+        A fresh fix within ``position_accept_radius_m`` is compared server-side;
+        if no receiver is available the UI must send explicit confirmation.
+        The original fix time is kept for provenance; acceptance is recorded
+        separately and drives the freshness display.
+        """
+        d = db(request)
+        s = d.all_settings()
+        if bool(s.get("opsec_mode", False)):
+            raise HTTPException(status_code=400,
+                                detail="Position acceptance is disabled in OPSEC mode")
+        source = str(s.get("position_source") or "").lower()
+        if source not in ("gpsd", "phone"):
+            raise HTTPException(status_code=400,
+                                detail="Only a saved GPS or phone fix can be accepted")
+        try:
+            lat = float(s.get("lat"))
+            lon = float(s.get("lon"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Saved position is missing")
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise HTTPException(status_code=400, detail="Saved position is invalid")
+
+        def _parse(value):
+            if not value:
+                return None
+            try:
+                dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                return None
+
+        now = datetime.now(timezone.utc)
+        fix_at = _parse(s.get("position_fix_at") or s.get("position_updated_at"))
+        accepted_at = _parse(s.get("position_accepted_at"))
+        basis = max([x for x in (fix_at, accepted_at) if x is not None], default=None)
+        if basis is None:
+            raise HTTPException(status_code=400, detail="Saved fix time is missing")
+        age_seconds = max(0, int((now - basis).total_seconds()))
+        try:
+            stale_hours = float(s.get("position_stale_hours") or 6)
+        except (TypeError, ValueError):
+            stale_hours = 6.0
+        stale_hours = max(0.1, min(168.0, stale_hours))
+        if age_seconds <= stale_hours * 3600:
+            raise HTTPException(status_code=400, detail="This fix is not stale")
+
+        try:
+            radius_m = float(payload.get("radius_m") or s.get("position_accept_radius_m") or 500)
+        except (TypeError, ValueError):
+            radius_m = 500.0
+        radius_m = max(10.0, min(10000.0, radius_m))
+        distance_m = None
+        has_current = payload.get("lat") is not None and payload.get("lon") is not None
+        if has_current:
+            try:
+                cur_lat = float(payload.get("lat"))
+                cur_lon = float(payload.get("lon"))
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="Current fix coordinates are invalid")
+            if not (-90 <= cur_lat <= 90 and -180 <= cur_lon <= 180):
+                raise HTTPException(status_code=400, detail="Current fix coordinates are invalid")
+            distance_m = geo.haversine(lat, lon, cur_lat, cur_lon)
+            if distance_m > radius_m:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(f"Current fix is {distance_m:.0f} m away; outside the "
+                            f"{radius_m:.0f} m same-location radius."),
+                )
+        confirmed = payload.get("confirmed") is True or str(payload.get("confirmed")).lower() in ("1", "true", "yes")
+        if not has_current and not confirmed:
+            raise HTTPException(
+                status_code=400,
+                detail=("A current fix within the radius or explicit operator "
+                        "confirmation is required"),
+            )
+        stamp = utcnow()
+        d.set_setting("position_accepted_at", stamp)
+        d.audit("POSITION_ACCEPT_STALE",
+                f"source={source} age_s={age_seconds} distance_m="
+                f"{round(distance_m, 1) if distance_m is not None else '—'}",
+                request.client.host if request.client else "")
+        return {
+            "ok": True,
+            "accepted_at": stamp,
+            "fix_age_seconds": age_seconds,
+            "distance_m": round(distance_m, 1) if distance_m is not None else None,
+            "radius_m": radius_m,
+        }
 
     @app.post("/api/nav/resection")
     def nav_resection(payload: dict = Body(...)):

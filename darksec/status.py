@@ -242,18 +242,33 @@ def readiness(db: Database, include_defcon: bool = True) -> dict:
 
     source = str(s.get("position_source") or "unverified").lower()
     fix_at = s.get("position_fix_at") or s.get("position_updated_at")
+    accepted_at = s.get("position_accepted_at")
     age_seconds = None
+    basis = None
+    for value in (fix_at, accepted_at):
+        if not value:
+            continue
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if basis is None or dt > basis:
+                basis = dt
+        except (TypeError, ValueError):
+            continue
+    if basis is not None:
+        age_seconds = max(0, int((now - basis).total_seconds()))
     try:
-        fix_dt = datetime.fromisoformat(str(fix_at).replace("Z", "+00:00"))
-        if fix_dt.tzinfo is None:
-            fix_dt = fix_dt.replace(tzinfo=timezone.utc)
-        age_seconds = max(0, int((now - fix_dt).total_seconds()))
+        stale_hours = float(s.get("position_stale_hours") or 6)
     except (TypeError, ValueError):
-        age_seconds = None
+        stale_hours = 6.0
+    stale_hours = max(0.1, min(168.0, stale_hours))
     # A manual or geocoded coordinate is usable but not a verified fix; a live
-    # GPS/phone fix is only trusted while it is reasonably fresh. Readiness
-    # should reflect decision quality, not pretend the operator has no position.
-    gps_stale = (source == "gpsd" and (age_seconds is None or age_seconds > 6 * 3600)) or (source == "phone" and (age_seconds is None or age_seconds > 24 * 3600))
+    # GPS/phone fix is only trusted while it is reasonably fresh. An operator
+    # acceptance resets the freshness clock without pretending it was a new fix.
+    gps_stale = source in ("gpsd", "phone") and (
+        age_seconds is None or age_seconds > stale_hours * 3600
+    )
     if not have_position:
         position_risk = 8.0
     elif source == "unverified":

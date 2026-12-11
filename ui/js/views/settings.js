@@ -313,6 +313,24 @@ export async function render(root, params = {}) {
     class: `callout ${positionInfo.tone} small`,
     text: positionInfo.text,
   });
+  const staleHours = input({
+    type: "number", min: "0.1", max: "168", step: "0.5",
+    value: settings.position_stale_hours ?? 6,
+  });
+  const acceptRadius = input({
+    type: "number", min: "10", max: "10000", step: "10",
+    value: settings.position_accept_radius_m ?? 500,
+  });
+  const acceptStaleBtn = btn("ACCEPT STALE FIX", {
+    icon: "check", tone: "amber",
+    disabled: !positionInfo.stale || !!settings.opsec_mode,
+    title: settings.opsec_mode
+      ? "Disabled in OPSEC mode"
+      : (positionInfo.stale
+        ? "Confirm the saved fix is still valid"
+        : "Only a stale GPS/phone fix can be accepted"),
+    onClick: () => acceptStaleFix(),
+  });
   const posPanel = panel({
     title: "Position",
     sub: "Used by navigation, almanac and map",
@@ -323,6 +341,14 @@ export async function render(root, params = {}) {
         field("Latitude", lat), field("Longitude", lon),
         field("Elevation (m)", elevation), field("Magnetic declination (°)", declination, "Positive east. Verify against a current model or map.")),
       positionStatus,
+      h("div", { class: "settings-subhead", text: "Fix validation" }),
+      h("div", { class: "form-grid" },
+        field("Mark stale after (hours)", staleHours, "GPS and phone fixes older than this are marked STALE. 0.1–168 hours; 0.25 = 15 minutes."),
+        field("Same-location radius (m)", acceptRadius, "A fresh fix within this distance can re-confirm a stale saved position.")),
+      h("div", { class: "settings-actions" },
+        btn("SAVE STALENESS", { icon: "save", onClick: saveStaleness }),
+        acceptStaleBtn),
+      h("div", { class: "tiny muted", text: "ACCEPT STALE FIX compares against a current GPS/browser fix when available; without one it asks you to confirm you are still within this radius of the saved coordinate." }),
       h("div", { class: "settings-subhead", text: "Set home location from address" }),
       field("Address", addressQuery, "One-shot lookup; not saved after selecting a result."),
       settingsDetails("Address lookup privacy and behavior",
@@ -1292,10 +1318,104 @@ export async function render(root, params = {}) {
     const metadata = isGpsCandidate ? gpsPositionMetadata(gpsCandidate) : manualPositionMetadata();
     await saveSimple({
       lat: la, lon: lo, elevation_m: Number(elevation.value) || 0,
-      declination: Number(declination.value) || 0, ...metadata,
+      declination: Number(declination.value) || 0,
+      position_stale_hours: Number(staleHours.value) || 6,
+      position_accept_radius_m: Number(acceptRadius.value) || 500,
+      ...metadata,
     }, "Position saved");
     gpsCandidate = null;
     render(root);
+  }
+
+  async function saveStaleness() {
+    const hours = Number(staleHours.value);
+    const radius = Number(acceptRadius.value);
+    if (!Number.isFinite(hours) || hours < 0.1 || hours > 168) {
+      toast("Stale hours must be between 0.1 and 168", "warn");
+      return;
+    }
+    if (!Number.isFinite(radius) || radius < 10 || radius > 10000) {
+      toast("Same-location radius must be between 10 and 10000 m", "warn");
+      return;
+    }
+    if (await saveSimple({
+      position_stale_hours: hours,
+      position_accept_radius_m: radius,
+    }, "Fix staleness saved")) {
+      render(root);
+    }
+  }
+
+  async function currentFixForAccept() {
+    try {
+      const g = await api.get("/api/nav/gps");
+      if (g?.fix && Number.isFinite(Number(g.lat)) && Number.isFinite(Number(g.lon))) {
+        return { lat: Number(g.lat), lon: Number(g.lon), source: "gpsd" };
+      }
+    } catch {}
+    if (navigator.geolocation) {
+      return await new Promise((resolve) => {
+        let done = false;
+        const finish = (value) => {
+          if (done) return;
+          done = true;
+          resolve(value);
+        };
+        try {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => finish({
+              lat: pos.coords.latitude,
+              lon: pos.coords.longitude,
+              source: "browser",
+            }),
+            () => finish(null),
+            { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 },
+          );
+        } catch {
+          finish(null);
+        }
+      });
+    }
+    return null;
+  }
+
+  async function acceptStaleFix() {
+    const savedLat = Number(settings.lat);
+    const savedLon = Number(settings.lon);
+    if (!Number.isFinite(savedLat) || !Number.isFinite(savedLon)) {
+      toast("No saved GPS/phone position to accept", "warn");
+      return;
+    }
+    const radius = Number(acceptRadius.value) || 500;
+    acceptStaleBtn.disabled = true;
+    try {
+      const current = await currentFixForAccept();
+      let confirmed = false;
+      if (!current) {
+        confirmed = await confirmDialog({
+          title: "Accept stale fix?",
+          message: `No live GPS/browser fix is available. Confirm you are still within ${fmt.num(radius, 0)} m of the saved position ${savedLat.toFixed(5)}, ${savedLon.toFixed(5)}.`,
+          confirmText: "ACCEPT FIX",
+        });
+        if (!confirmed) return;
+      }
+      const payload = { radius_m: radius, confirmed };
+      if (current) {
+        payload.lat = current.lat;
+        payload.lon = current.lon;
+        payload.source = current.source;
+      }
+      const out = await api.post("/api/position/accept-stale", payload);
+      toast(out.distance_m != null
+        ? `Stale fix accepted; current fix ${fmt.num(out.distance_m, 0)} m away`
+        : "Stale fix accepted as still valid", "ok");
+      await store.loadStatus({ force: true });
+      render(root);
+    } catch (err) {
+      toast(err.message || "Could not accept the stale fix", "error");
+    } finally {
+      try { acceptStaleBtn.disabled = false; } catch {}
+    }
   }
 
   async function saveRadio() {
@@ -1661,6 +1781,7 @@ export async function render(root, params = {}) {
             position_fix_at: new Date().toISOString(),
             position_accuracy_m: Number.isFinite(c.accuracy) ? c.accuracy : null,
             position_mode: 3,
+            position_accepted_at: "",
           });
           await store.loadStatus({ force: true });
           const quality = positionConfidence(store.settings);

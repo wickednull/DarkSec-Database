@@ -606,10 +606,17 @@ function updateGpsStatus(settings = {}) {
   }
   const source = String(settings.position_source || "unverified").toLowerCase();
   const info = positionConfidence(settings);
-  const accuracy = Number(settings.position_accuracy_m);
+  const accuracy = settings.position_accuracy_m == null ? NaN : Number(settings.position_accuracy_m);
   if (source === "phone" || source === "gpsd") {
     const label = source === "phone" ? "PHONE" : "RCVR";
-    chip.textContent = `GPS ${label}${Number.isFinite(accuracy) ? ` ±${fmt.num(accuracy, 1)}m` : ""} · ${fmt.ago(settings.position_fix_at || settings.position_updated_at)}`;
+    const fixAt = Date.parse(settings.position_fix_at || settings.position_updated_at || "");
+    const acceptedAt = Date.parse(settings.position_accepted_at || "");
+    const accepted = Number.isFinite(acceptedAt) && acceptedAt >= fixAt;
+    const ageAt = accepted ? acceptedAt : fixAt;
+    const accuracyText = Number.isFinite(accuracy) ? ` ±${fmt.num(accuracy, 1)}m` : "";
+    chip.textContent = accepted
+      ? `GPS ${label} CONFIRMED${accuracyText} · ${fmt.ago(ageAt)}`
+      : `GPS ${label}${accuracyText} · ${fmt.ago(ageAt)}`;
   } else if (source === "manual") {
     chip.textContent = "GPS MANUAL REF";
   } else if (source === "geocoded") {

@@ -24,6 +24,7 @@ export function manualPositionMetadata() {
     position_fix_at: "",
     position_accuracy_m: null,
     position_mode: 0,
+    position_accepted_at: "",
   };
 }
 
@@ -38,6 +39,7 @@ export function gpsPositionMetadata(gps) {
     position_fix_at: fixTime,
     position_accuracy_m: Number.isFinite(accuracy) && accuracy >= 0 ? accuracy : null,
     position_mode: Number(gps?.mode) || 0,
+    position_accepted_at: "",
   };
 }
 
@@ -52,6 +54,7 @@ export function phoneGpsMetadata(fix) {
     position_fix_at: timestamp,
     position_accuracy_m: Number.isFinite(accuracy) && accuracy >= 0 ? accuracy : null,
     position_mode: 3,
+    position_accepted_at: "",
   };
 }
 
@@ -62,6 +65,7 @@ export function geocodedPositionMetadata() {
     position_fix_at: "",
     position_accuracy_m: null,
     position_mode: 0,
+    position_accepted_at: "",
   };
 }
 
@@ -85,22 +89,39 @@ export function positionConfidence(settings = {}) {
     if (!Number.isFinite(fixAt)) {
       return { tone: "danger", mapLabel: "GPS TIME UNKNOWN", text: "GPS source recorded, but the fix time is missing. Verify this position before navigating." };
     }
-    const ageMs = Date.now() - fixAt;
+    const acceptedRaw = Date.parse(settings.position_accepted_at || "");
+    const accepted = Number.isFinite(acceptedRaw) && acceptedRaw >= fixAt;
+    const effectiveAt = accepted ? acceptedRaw : fixAt;
+    const ageMs = Date.now() - effectiveAt;
     const accuracy = settings.position_accuracy_m == null ? NaN : Number(settings.position_accuracy_m);
     const accuracyText = Number.isFinite(accuracy) ? ` · estimated horizontal error ±${fmt.num(accuracy, 1)} m` : " · receiver accuracy unavailable";
     if (ageMs < -5 * 60_000) {
-      return { tone: "danger", mapLabel: "GPS CLOCK CHECK", text: `GPS timestamp ${fmt.date(new Date(fixAt).toISOString())} is ahead of the device clock. Check time and verify position.` };
+      return { tone: "danger", mapLabel: "GPS CLOCK CHECK", text: `GPS timestamp ${fmt.date(new Date(effectiveAt).toISOString())} is ahead of the device clock. Check time and verify position.` };
     }
-    const ageText = fmt.ago(fixAt);
+    let staleHours = Number(settings.position_stale_hours);
+    if (!Number.isFinite(staleHours)) staleHours = 6;
+    staleHours = Math.max(0.1, Math.min(168, staleHours));
+    const ageText = fmt.ago(effectiveAt);
+    const fixAgeText = fmt.ago(fixAt);
+    const acceptedAgeText = accepted ? fmt.ago(acceptedRaw) : "";
     const savedText = Number.isFinite(updated) ? ` · saved ${fmt.ago(updated)}` : "";
-    const stale = ageMs > (source === "phone" ? 24 : 6) * 60 * 60_000;
+    const stale = ageMs > staleHours * 60 * 60_000;
     const old = ageMs > 15 * 60_000;
     const sourceLabel = source === "phone" ? "phone GPS" : "GPS receiver";
-    const mapLabel = source === "phone" ? `${stale ? "STALE PHONE" : "PHONE GPS"} ${ageText}` : `${stale ? "STALE GPS" : "GPS"} ${ageText}`;
+    const shortLabel = source === "phone" ? "PHONE" : "GPS";
+    const mapLabel = accepted
+      ? `${shortLabel} CONFIRMED ${ageText}`
+      : (source === "phone" ? `${stale ? "STALE PHONE" : "PHONE GPS"} ${ageText}` : `${stale ? "STALE GPS" : "GPS"} ${ageText}`);
+    const text = accepted
+      ? `Saved ${sourceLabel} fix ${fixAgeText}; accepted as still valid ${acceptedAgeText}${accuracyText}. This is an operator confirmation, not a new live fix — re-acquire or confirm again if you move.`
+      : `Last ${sourceLabel} fix ${ageText}${savedText}${accuracyText}. This is a saved fix, not live tracking; refresh and verify if you have moved.`;
     return {
-      tone: stale ? "danger" : old || (Number.isFinite(accuracy) && accuracy > 50) ? "warn" : "",
+      tone: stale ? "danger" : accepted || old || (Number.isFinite(accuracy) && accuracy > 50) ? "warn" : "",
       mapLabel,
-      text: `Last ${sourceLabel} fix ${ageText}${savedText}${accuracyText}. This is a saved fix, not live tracking; refresh and verify if you have moved.`,
+      text,
+      stale,
+      accepted,
+      effectiveAt,
     };
   }
   if (source === "manual") {
