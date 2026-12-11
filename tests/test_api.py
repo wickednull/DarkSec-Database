@@ -60,9 +60,11 @@ def test_health_and_status(client):
     assert health["app"] == "DarkSec"
 
     status = client.get("/api/status").json()
-    for key in ("settings", "readiness", "library", "hardware", "system", "counts"):
+    for key in ("settings", "readiness", "library", "hardware", "system", "counts", "db_schema"):
         assert key in status
     assert status["readiness"]["source"] == "automated"
+    assert status["db_schema"]["ok"] is True
+    assert status["db_schema"]["version"] >= 1
 
 
 def test_dashboard_shape(client):
@@ -243,6 +245,21 @@ def test_feed_can_be_disabled_and_ignored(client):
                     if f["id"] == "bbc_world")
     assert restored["enabled"] is True
     assert restored["status"] != "DISABLED"
+
+
+def test_database_schema_status_detects_missing_pieces(tmp_path):
+    from darksec.db import Database
+
+    db = Database(str(tmp_path / "schema-check.db"))
+    try:
+        assert db.schema_status()["ok"] is True
+        db.execute("DROP TABLE tile_jobs")
+        status = db.schema_status()
+        assert status["ok"] is False
+        assert "tile_jobs" in status["missing_tables"]
+        assert "idx_tile_jobs_updated" in status["missing_indexes"]
+    finally:
+        db.close()
 
 
 def test_maintenance_due(client):

@@ -557,6 +557,7 @@ export async function render(root, params = {}) {
   const mapPanel = panel({
     title: "Offline maps",
     icon: "layers",
+    cls: "span-2",
     body: h("div", { class: "col" },
       h("div", { class: "settings-subhead", text: "Tile source" }),
       h("div", { class: "form-grid" },
@@ -612,6 +613,7 @@ export async function render(root, params = {}) {
     title: "Document library",
     sub: "Local archive + optional downloadable bundle",
     icon: "library",
+    cls: "span-2",
     tools: [btn("OPEN", { size: "sm", onClick: () => { location.hash = "#/library"; } })],
     body: h("div", { class: "col" },
       libBox,

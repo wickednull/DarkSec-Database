@@ -7,7 +7,7 @@ import { openRecordForm } from "./records.js";
 import { positionConfidence, opsecActive } from "./views/shared.js?v=opsec-1";
 import { setSoundEnabled } from "./sound.js";
 
-import * as dashboard from "./views/dashboard.js?v=better-2";
+import * as dashboard from "./views/dashboard.js?v=better-3";
 
 /* Views are loaded on first navigation. Dashboard stays eager because it is the
    landing view; loading the other 15 modules up front cost ~1 MB of JS before
@@ -41,7 +41,7 @@ const ROUTES = {
   security: { title: "Security & Vault", group: "OPERATIONS", icon: "shield", load: lazyView(() => import("./views/security.js?v=opsec-1")) },
   logistics: { title: "Logistics", group: "OPERATIONS", icon: "box", load: lazyView(() => import("./views/logistics.js")) },
   weather: { title: "Weather & Environment", group: "OPERATIONS", icon: "cloud", load: lazyView(() => import("./views/weather.js?v=opsec-1")) },
-  settings: { title: "System Settings", group: "SYSTEM", icon: "settings", load: lazyView(() => import("./views/settings.js?v=cache-fix-5")) },
+  settings: { title: "System Settings", group: "SYSTEM", icon: "settings", load: lazyView(() => import("./views/settings.js?v=cache-fix-6")) },
 };
 
 const NAV_ORDER = [
@@ -73,6 +73,7 @@ function restorePaletteFocus() {
 let coordTimer = null;
 let netDown = false;
 let lastStatus = null;
+let schemaWarned = false;
 
 /* ------------------------------------------------------------------ boot */
 
@@ -91,6 +92,7 @@ async function boot() {
   applyAppearance();
   updateStatusUI(lastStatus);
   updateBadges(lastStatus);
+  warnSchema(lastStatus);
   document.getElementById("app").hidden = false;
   try {
     if (localStorage.getItem("darksec.nav.collapsed") === "1") {
@@ -161,6 +163,22 @@ async function boot() {
       refreshGrid();
     }
   });
+}
+
+function warnSchema(status) {
+  const schema = status?.db_schema;
+  if (!schema || schema.ok !== false || schemaWarned) return;
+  schemaWarned = true;
+  const bits = [];
+  if (schema.missing_tables?.length) bits.push(`missing tables: ${schema.missing_tables.join(", ")}`);
+  if (schema.missing_columns && Object.keys(schema.missing_columns).length) {
+    bits.push(`missing columns: ${Object.entries(schema.missing_columns)
+      .map(([table, cols]) => `${table}.${cols.join("/")}`).join(", ")}`);
+  }
+  if (schema.missing_indexes?.length) bits.push(`missing indexes: ${schema.missing_indexes.join(", ")}`);
+  if (schema.warnings?.length) bits.push(...schema.warnings.slice(0, 3));
+  toast(`Database schema is incomplete — ${bits.join("; ") || "see Settings → System"}. ` +
+    "Run ./install.sh (or restart NightWatch) before relying on new records.", "error", 15000);
 }
 
 function showBootError(err) {

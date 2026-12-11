@@ -80,6 +80,20 @@ export async function render(root, params) {
   if (!dash.vault?.configured) {
     alerts.appendChild(alertStrip("Encrypted vault is not configured. Sensitive notes and plans should be protected before field use.", ""));
   }
+  const schema = dash.db_schema || {};
+  if (schema.ok === false) {
+    const schemaBits = [];
+    if (schema.missing_tables?.length) schemaBits.push(`tables: ${schema.missing_tables.join(", ")}`);
+    if (schema.missing_columns && Object.keys(schema.missing_columns).length) {
+      schemaBits.push(`columns: ${Object.entries(schema.missing_columns)
+        .map(([table, cols]) => `${table}.${cols.join("/")}`).join(", ")}`);
+    }
+    if (schema.missing_indexes?.length) schemaBits.push(`indexes: ${schema.missing_indexes.join(", ")}`);
+    if (schema.warnings?.length) schemaBits.push(...schema.warnings.slice(0, 2));
+    alerts.appendChild(alertStrip(
+      `DATABASE SCHEMA INCOMPLETE — ${schemaBits.join(" · ") || "expected tables or columns are missing"}. ` +
+      "Run ./install.sh or restart NightWatch before relying on new records.", "red"));
+  }
   if (tab === "overview" && alerts.children.length) root.appendChild(alerts);
 
   const sync = dash.sync || {};

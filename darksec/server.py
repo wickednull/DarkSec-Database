@@ -3283,6 +3283,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 for trip in trip_items(d) if trip["status"] == "ACTIVE"
             ],
             "settings": s, "vault": vault_state, "readiness": readiness(d),
+            "db_schema": d.schema_status(),
             "library": lib, "hardware": hw, "system": system_info(),
             "counts": {
                 "waypoints": d.one("SELECT count(*) c FROM waypoints")["c"],
@@ -3441,6 +3442,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             "sitrep": sit,
             "trips": trip_items(d),
             "almanac": almanac, "coords": coords, "library": library.stats(d),
+            "db_schema": d.schema_status(),
             "hardware": hardware(), "system": system_info(), "settings": s,
             "vault": vault(request).status(),
             "online": tilecache.is_online(),

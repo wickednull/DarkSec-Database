@@ -6,6 +6,7 @@ library is indexed in a separate FTS5 table and can be rebuilt at any time.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -416,6 +417,21 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_tile_jobs_updated ON tile_jobs(updated DESC)",
 ]
 
+# Schema health is reported to the UI on startup. The app creates missing
+# tables itself, but a read-only/corrupt/partial database or a downgrade can
+# leave the schema incomplete; the operator needs a clear warning then.
+SCHEMA_VERSION = 1
+EXPECTED_TABLES = set(re.findall(r"CREATE\s+(?:VIRTUAL\s+)?TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)",
+                                 SCHEMA, re.I))
+EXPECTED_INDEXES = set(re.findall(r"CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+(\w+)",
+                                  "\n".join(INDEXES), re.I))
+EXPECTED_COLUMNS = {
+    "feeds": {"enabled"},
+    "tasks": {"recurrence"},
+    "assistant_conversations": {"encrypted"},
+    "assistant_messages": {"encrypted"},
+}
+
 
 FEED_SEED = [
     ("usgs_quakes", "USGS Significant Earthquakes", "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson", "usgs"),
@@ -482,8 +498,10 @@ class Database:
         self.conn.executescript(SCHEMA)
         self.conn.commit()
         self._seed()
+        previous_schema = self.one("SELECT value FROM meta WHERE key='schema_version'")
         self._migrate()
         self._ensure_indexes()
+        self._record_schema_version(previous_schema)
         # Opening a database must stay cheap. A transient FTS/doc count
         # mismatch during a background index used to trigger a full FTS
         # rebuild on every new connection, which could stall startup for
@@ -788,6 +806,47 @@ class Database:
                 pass
             self.execute("INSERT OR REPLACE INTO meta(key,value) VALUES('assistant_max_tokens_v1',?)",
                          (utcnow(),))
+
+    def _record_schema_version(self, previous) -> None:
+        previous_version = None
+        if previous is not None:
+            try:
+                previous_version = int(previous["value"])
+            except (TypeError, ValueError):
+                previous_version = None
+        if previous_version is not None and previous_version > SCHEMA_VERSION:
+            self.migration_warnings.append(
+                f"Database schema version {previous_version} is newer than this app "
+                f"(expected {SCHEMA_VERSION}); update NightWatch before writing data."
+            )
+        self.execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES('schema_version',?)",
+            (str(SCHEMA_VERSION),),
+        )
+
+    def schema_status(self) -> dict:
+        """Return whether the expected tables, columns and indexes are present."""
+        tables = {r["name"] for r in self.query(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        missing_tables = sorted(EXPECTED_TABLES - tables)
+        missing_columns: dict[str, list[str]] = {}
+        for table, columns in EXPECTED_COLUMNS.items():
+            actual = {r["name"] for r in self.query(f"PRAGMA table_info({table})")}
+            missing = sorted(set(columns) - actual)
+            if missing:
+                missing_columns[table] = missing
+        indexes = {r["name"] for r in self.query(
+            "SELECT name FROM sqlite_master WHERE type='index'")}
+        missing_indexes = sorted(EXPECTED_INDEXES - indexes)
+        warnings = list(dict.fromkeys(self.migration_warnings))
+        return {
+            "ok": not (missing_tables or missing_columns or missing_indexes),
+            "version": SCHEMA_VERSION,
+            "missing_tables": missing_tables,
+            "missing_columns": missing_columns,
+            "missing_indexes": missing_indexes,
+            "warnings": warnings,
+        }
 
     # ------------------------------------------------------------------ indexes
     def _ensure_indexes(self) -> None:
