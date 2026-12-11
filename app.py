@@ -3,10 +3,15 @@ import os
 import re
 from PyQt6.QtWidgets import QApplication, QWidget, QVBoxLayout, QGridLayout, QPushButton, QLabel, QScrollArea, QFrame, QSizePolicy
 from PyQt6.QtCore import Qt, QUrl, pyqtSignal, QTimer # Import QUrl, pyqtSignal, QTimer directly
-from PyQt6.QtGui import QDesktopServices, QFont, QFontDatabase # For opening PDFs externally and custom fonts
-import subprocess # Import subprocess for xdg-open
-import shutil # Import shutil for file copying
-import tempfile # Import tempfile for creating temporary files
+from PyQt6.QtGui import QDesktopServices # For opening PDFs externally
+import subprocess # Non-blocking viewer fallback
+import shutil # shutil.which for viewer discovery
+
+# Index pages are parsed once per file version and cached in memory.
+CATEGORY_CARD_RE = re.compile(
+    r'<a class="card" href="(.*?)/index.html"><b>\[(.*?)\]</b> (\d+) files available\.<span class="desc">(.*?)</span></a>'
+)
+PDF_CARD_RE = re.compile(r'<a class="card" href="(.*?)"><b>(.*?)</b></a>')
 
 # Define the QSS for the cyberpunk/hacker theme
 CYBERPUNK_QSS = """
@@ -92,6 +97,29 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 QScrollBar::add-page:vertical, QScrollBar:sub-page:vertical {
     background: none;
 }
+
+QFrame#category_card {
+    border: 1px solid #00ff00;
+    background: #1a202c;
+}
+QFrame#category_card:hover {
+    background: #2c343e;
+    border: 1px solid #33ff33;
+}
+QPushButton#pdf_card_button {
+    background-color: #1a202c;
+    border: 1px solid #00ff00;
+    color: #00ff00;
+    padding: 15px;
+    text-align: left;
+    border-radius: 0px;
+    font-size: 1.1em;
+}
+QPushButton#pdf_card_button:hover {
+    background-color: #2c343e;
+    border: 1px solid #33ff33;
+    color: #33ff33;
+}
 """
 
 class CategoryCard(QFrame):
@@ -99,6 +127,7 @@ class CategoryCard(QFrame):
 
     def __init__(self, category_name, file_count, description, category_path, parent=None):
         super().__init__(parent)
+        self.setObjectName("category_card")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setFrameShadow(QFrame.Shadow.Raised)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -121,16 +150,6 @@ class CategoryCard(QFrame):
         layout.addWidget(desc_label)
 
         self.setLayout(layout)
-        self.setStyleSheet(self.styleSheet() + """
-            CategoryCard {
-                border: 1px solid #00ff00;
-                background: #1a202c;
-            }
-            CategoryCard:hover {
-                background: #2c343e;
-                border: 1px solid #33ff33;
-            }
-        """) # Apply card styling
 
     def mousePressEvent(self, event):
         self.clicked.emit(self.category_path)
@@ -145,20 +164,12 @@ class DarkSecSurvivalDatabase(QWidget):
         # Apply the QSS theme
         self.setStyleSheet(CYBERPUNK_QSS)
 
-        # Attempt to load a custom font if available
-        font_id = QFontDatabase.addApplicationFont(":/fonts/Hack-Regular.ttf") # Assuming font is bundled
-        if font_id != -1:
-            font_families = QFontDatabase.applicationFontFamilies(font_id)
-            if font_families:
-                self.setFont(QFont(font_families[0]))
-        else:
-            print("Custom font 'Hack-Regular.ttf' not found or failed to load. Using fallback fonts.")
-
         self.main_layout = QVBoxLayout()
         self.setLayout(self.main_layout)
 
         self.current_view = "main_categories"
         self.history = [] # To manage navigation history
+        self._match_cache = {} # (kind, path) -> (mtime, regex matches)
 
         self.init_ui()
         self._load_main_categories()
@@ -188,6 +199,25 @@ class DarkSecSurvivalDatabase(QWidget):
         if self.scroll_area.widget():
             self.scroll_area.widget().deleteLater()
 
+    def _cached_matches(self, path, pattern, kind):
+        """Return parsed cards, re-reading only when the index file changes."""
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            return []
+        key = (kind, path)
+        cached = self._match_cache.get(key)
+        if cached and cached[0] == mtime:
+            return cached[1]
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                content = handle.read()
+        except OSError:
+            return []
+        matches = pattern.findall(content)
+        self._match_cache[key] = (mtime, matches)
+        return matches
+
     def _load_main_categories(self):
         self._clear_content_area()
         content_widget = QWidget()
@@ -198,27 +228,19 @@ class DarkSecSurvivalDatabase(QWidget):
         main_index_html_path = os.path.join(self.base_path, 'index.html')
 
         if os.path.exists(main_index_html_path):
-            with open(main_index_html_path, 'r', encoding='utf-8') as f:
-                content = f.read()
-                # Regex to find category cards in the main index.html
-                # Example: <a class="card" href="chembio/index.html"><b>[CHEMBIO]</b> 27 files available.<span class="desc">...</span></a>
-                matches = re.findall(r'<a class="card" href="(.*?)/index.html"><b>\[(.*?)\]</b> (\d+) files available\.<span class="desc">(.*?)</span></a>', content)
-                
-                if matches:
-                    for href_dir, category_name, file_count, description in matches:
-                        full_category_path = os.path.join(self.base_path, href_dir)
-                        category_card = CategoryCard(category_name, file_count, description, full_category_path)
-                        category_card.clicked.connect(lambda path=full_category_path: QTimer.singleShot(0, lambda: self._open_category(path)))
-                        # Add to grid, dynamically calculating row and column
-                        row = content_layout.count() // 2 # 2 columns per row
-                        col = content_layout.count() % 2
-                        content_layout.addWidget(category_card, row, col)
-                
-                    # Set column stretch to make columns expand equally
-                    content_layout.setColumnStretch(0, 1)
-                    content_layout.setColumnStretch(1, 1)
-                else:
-                    content_layout.addWidget(QLabel("No categories found in main index.html."))
+            matches = self._cached_matches(main_index_html_path, CATEGORY_CARD_RE, "categories")
+            if matches:
+                for href_dir, category_name, file_count, description in matches:
+                    full_category_path = os.path.join(self.base_path, href_dir)
+                    category_card = CategoryCard(category_name, file_count, description, full_category_path)
+                    category_card.clicked.connect(lambda path=full_category_path: QTimer.singleShot(0, lambda: self._open_category(path)))
+                    row = content_layout.count() // 2
+                    col = content_layout.count() % 2
+                    content_layout.addWidget(category_card, row, col)
+                content_layout.setColumnStretch(0, 1)
+                content_layout.setColumnStretch(1, 1)
+            else:
+                content_layout.addWidget(QLabel("No categories found in main index.html."))
         else:
             content_layout.addWidget(QLabel("Main index.html not found."))
 
@@ -236,117 +258,55 @@ class DarkSecSurvivalDatabase(QWidget):
         category_index_html_path = os.path.join(category_path, 'index.html')
 
         if os.path.exists(category_index_html_path):
-            with open(category_index_html_path, 'r', encoding='utf-8') as f:
-                content = f.read()
-                # Regex to find PDF links in category index.html
-                # Example: <a class="card" href="SOLIDS IN CONTACT WITH NATURAL WATERS.pdf"><b>SOLIDS IN CONTACT WITH NATURAL WATERS.pdf</b></a>
-                matches = re.findall(r'<a class="card" href="(.*?)"><b>(.*?)</b></a>', content)
-
-                if matches:
-                    for href, file_name_html in matches:
-                        file_name = file_name_html # Keep original for display
-                        full_pdf_path = os.path.join(category_path, href)
-                        
-                        pdf_card_button = QPushButton(f"<b>{file_name}</b>")
-                        pdf_card_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding) # Make button expand
-                        pdf_card_button.setStyleSheet("""
-                            QPushButton {
-                                background-color: #1a202c;
-                                border: 1px solid #00ff00;
-                                color: #00ff00;
-                                padding: 15px;
-                                text-align: left;
-                                border-radius: 0px;
-                                font-size: 1.1em;
-                            }
-                            QPushButton:hover {
-                                background-color: #2c343e;
-                                border: 1px solid #33ff33;
-                                color: #33ff33;
-                            }
-                        """)
-                        pdf_card_button.clicked.connect(lambda checked, path=full_pdf_path: self._open_pdf(path))
-                        # Add to grid, dynamically calculating row and column
-                        row = content_layout.count() // 2 # 2 columns per row
-                        col = content_layout.count() % 2
-                        content_layout.addWidget(pdf_card_button, row, col)
-                
-                    # Set column stretch to make columns expand equally
-                    content_layout.setColumnStretch(0, 1)
-                    content_layout.setColumnStretch(1, 1)
-                else:
-                    content_layout.addWidget(QLabel(f"No PDFs found in {os.path.basename(category_path)}/index.html."))
+            matches = self._cached_matches(category_index_html_path, PDF_CARD_RE, "files")
+            if matches:
+                for href, file_name_html in matches:
+                    file_name = file_name_html
+                    full_pdf_path = os.path.join(category_path, href)
+                    pdf_card_button = QPushButton(f"<b>{file_name}</b>")
+                    pdf_card_button.setObjectName("pdf_card_button")
+                    pdf_card_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+                    pdf_card_button.clicked.connect(lambda checked, path=full_pdf_path: self._open_pdf(path))
+                    row = content_layout.count() // 2
+                    col = content_layout.count() % 2
+                    content_layout.addWidget(pdf_card_button, row, col)
+                content_layout.setColumnStretch(0, 1)
+                content_layout.setColumnStretch(1, 1)
+            else:
+                content_layout.addWidget(QLabel(f"No PDFs found in {os.path.basename(category_path)}/index.html."))
         else:
             content_layout.addWidget(QLabel(f"Category index.html not found for {os.path.basename(category_path)}."))
 
     def _open_pdf(self, pdf_path):
         print(f"Attempting to open PDF: {pdf_path}")
-        if os.path.exists(pdf_path):
-            opened = False
-            temp_pdf_dest = None
-            try:
-                # Create a temporary file path in the system's temp directory
-                temp_dir = tempfile.gettempdir()
-                # Use a generic, simple filename for the temporary copy
-                temp_pdf_name_simple = "temp_pdf.pdf"
-                
-                # Ensure unique name if file already exists
-                counter = 0
-                temp_pdf_dest = os.path.join(temp_dir, temp_pdf_name_simple)
-                while os.path.exists(temp_pdf_dest):
-                    counter += 1
-                    temp_pdf_dest = os.path.join(temp_dir, f"temp_pdf_{counter}.pdf")
-
-                shutil.copy2(pdf_path, temp_pdf_dest)
-                os.chmod(temp_pdf_dest, 0o755) # Make it readable and executable
-                print(f"Copied PDF to temporary location: {temp_pdf_dest} with permissions 755")
-
-                # Now open the copied temporary file
-                # --- Attempt 1: xdg-open ---
-                if getattr(sys, 'frozen', False) and sys.platform.startswith('linux'):
-                    try:
-                        subprocess.check_call(['xdg-open', temp_pdf_dest])
-                        opened = True
-                        print(f"Successfully opened PDF using xdg-open: {temp_pdf_dest}")
-                    except FileNotFoundError:
-                        print("Error: 'xdg-open' command not found. Trying specific viewers.")
-                    except subprocess.CalledProcessError as e:
-                        print(f"Error: xdg-open failed with exit code {e.returncode}. Stderr: {e.stderr}. Trying specific viewers.")
-                    except Exception as e:
-                        print(f"Error launching xdg-open: {e}. Trying specific viewers.")
-                
-                # --- Attempt 2: Specific PDF viewers (Linux only) ---
-                if not opened and getattr(sys, 'frozen', False) and sys.platform.startswith('linux'):
-                    viewers = ['evince', 'okular', 'zathura', 'atril', 'qpdfview', 'xpdf']
-                    for viewer in viewers:
-                        try:
-                            subprocess.check_call([viewer, temp_pdf_dest])
-                            opened = True
-                            print(f"Successfully opened PDF using {viewer}: {temp_pdf_dest}")
-                            break
-                        except FileNotFoundError:
-                            print(f"Viewer '{viewer}' not found. Trying next.")
-                        except Exception as e:
-                            print(f"Error launching {viewer}: {e}. Trying next.")
-
-                # --- Attempt 3: QDesktopServices (Fallback for all platforms/failures) ---
-                if not opened:
-                    print(f"Attempting to open PDF with QDesktopServices: {temp_pdf_dest}")
-                    opened = QDesktopServices.openUrl(QUrl.fromLocalFile(temp_pdf_dest))
-                    if opened:
-                        print(f"Successfully opened PDF using QDesktopServices: {temp_pdf_dest}")
-                    else:
-                        print(f"Error: QDesktopServices could not open PDF {temp_pdf_dest}. No application associated or permission denied.")
-                
-            except Exception as e:
-                print(f"Error copying or opening temporary PDF: {e}")
-            finally:
-                # Note: For a robust solution, you might want to schedule deletion of temp_pdf_dest
-                # after the external viewer is closed or when the app exits. For now, we leave it.
-                pass
-
-        else:
+        if not os.path.exists(pdf_path):
             print(f"Error: PDF file not found at {pdf_path}")
+            return
+
+        # Open the original file directly. Copying every PDF to /tmp was slow,
+        # left orphaned files behind, and changed permissions unnecessarily.
+        if QDesktopServices.openUrl(QUrl.fromLocalFile(pdf_path)):
+            print(f"Opened PDF using the desktop handler: {pdf_path}")
+            return
+
+        # Non-blocking fallback for Linux desktops without a URL handler.
+        if sys.platform.startswith("linux"):
+            for opener in ("xdg-open", "evince", "okular", "zathura", "atril", "qpdfview", "xpdf"):
+                executable = shutil.which(opener)
+                if not executable:
+                    continue
+                try:
+                    subprocess.Popen(
+                        [executable, pdf_path],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    print(f"Opened PDF using {opener}: {pdf_path}")
+                    return
+                except OSError as exc:
+                    print(f"Error launching {opener}: {exc}. Trying next.")
+        print(f"Error: no application could open PDF {pdf_path}")
 
     def _go_back(self):
         if self.history:
