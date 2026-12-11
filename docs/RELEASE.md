@@ -76,7 +76,7 @@ git tag -a v<version> -m "NightWatch <version>"
 git push origin <branch> --tags
 ```
 
-- [ ] CI is green on the pushed commit.
+- [ ] `npm run check:all` is green on the pushed commit.
 - [ ] Download/open the built artifact on a clean machine or profile.
 - [ ] Confirm the artifact starts with no network available.
 - [ ] Confirm the version displayed in the UI matches the tag.
