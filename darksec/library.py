@@ -7,6 +7,7 @@ stays responsive.
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import shutil
@@ -27,6 +28,13 @@ EXTRACT_TIMEOUT = 45
 OCR_MAX_PAGES = 12
 OCR_TIMEOUT = 30
 OCR_DPI = 200
+MAX_UPLOAD_BYTES = 256 * 1024 * 1024
+
+# Operator-added locations. Kept next to the database (not in the bundled
+# library) so adding or removing a folder never touches the original files.
+LIBRARY_LOCATIONS_PATH = config.DATA_DIR / "library_locations.json"
+UPLOAD_ROOT = config.DOC_BUNDLE_DIR / "My Library"
+_LOCATIONS_LOCK = threading.Lock()
 
 _JOB_LOCK = threading.Lock()
 _JOB: dict = {
@@ -39,6 +47,8 @@ _JOB: dict = {
     "started": None,
     "finished": None,
     "message": "idle",
+    "rescan": False,
+    "rescan_deep": False,
 }
 
 
@@ -52,9 +62,339 @@ def _set_job(**kwargs) -> None:
         _JOB.update(kwargs)
 
 
+def _resolve_path(raw: object) -> Path:
+    """Expand ~ and resolve relative input against the operator's home."""
+    value = str(raw or "").strip()
+    if not value:
+        raise ValueError("Enter a folder or file path")
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = Path.home() / path
+    try:
+        return path.resolve()
+    except OSError:
+        return path.absolute()
+
+
+def resolve_path(raw: object) -> Path:
+    """Public path resolver for API filters."""
+    return _resolve_path(raw)
+
+
+def _load_locations() -> list[dict]:
+    try:
+        data = json.loads(LIBRARY_LOCATIONS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows = data.get("roots") if isinstance(data, dict) else data
+    out: list[dict] = []
+    seen: set[str] = set()
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        raw = str(row.get("path") or "").strip()
+        if not raw:
+            continue
+        try:
+            path = _resolve_path(raw)
+        except (ValueError, OSError):
+            continue
+        key = os.path.normcase(str(path))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({
+            "path": str(path),
+            "name": _safe_label(row.get("name"), path.name),
+            "added": str(row.get("added") or ""),
+        })
+    return out
+
+
+def _save_locations(rows: list[dict]) -> None:
+    LIBRARY_LOCATIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = LIBRARY_LOCATIONS_PATH.with_name(LIBRARY_LOCATIONS_PATH.name + ".tmp")
+    tmp.write_text(json.dumps({"roots": rows}, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, LIBRARY_LOCATIONS_PATH)
+
+
+def _safe_label(value: object, fallback: str = "Library") -> str:
+    text = " ".join(str(value or "").split())[:80]
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", text).strip(" .")
+    return text or fallback
+
+
+def _safe_filename(value: object) -> str:
+    # Use the last path element from either separator style; browsers send the
+    # display name and local imports may send a POSIX or Windows path.
+    base = re.split(r"[\\/]", str(value or ""))[-1]
+    base = re.sub(r"[\x00-\x1f]", "", base).strip()
+    if not base or base in (".", ".."):
+        raise ValueError("A file name is required")
+    ext = Path(base).suffix.lower()
+    if ext not in config.DOC_EXTENSIONS:
+        raise ValueError(
+            "Unsupported document type. Add PDF, EPUB, DjVu, CBZ, HTML, Markdown or text files."
+        )
+    return base
+
+
+def _unique_target(directory: Path, name: str) -> Path:
+    stem, ext = os.path.splitext(name)
+    candidate = directory / name
+    index = 2
+    while candidate.exists():
+        candidate = directory / f"{stem} ({index}){ext}"
+        index += 1
+    return candidate
+
+
+def _collection_dir(collection: object) -> Path:
+    label = _safe_label(collection, "My Library")
+    return UPLOAD_ROOT / label
+
+
+def _dedupe_roots(paths: list[Path]) -> list[Path]:
+    seen: set[str] = set()
+    out: list[Path] = []
+    for path in paths:
+        try:
+            if not path.exists():
+                continue
+            resolved = path.resolve()
+        except OSError:
+            continue
+        key = os.path.normcase(str(resolved))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(resolved)
+    return out
+
+
 def library_roots() -> list[Path]:
-    roots = [p for p in config.LIBRARY_ROOTS + config.EXTRA_LIBRARY_ROOTS if p.exists()]
-    return roots
+    """Every existing document root: uploads, original, env and custom.
+
+    Uploads come first so files inside the managed library keep their
+    collection folder as the category rather than being attributed to the
+    bundle root that contains them.
+    """
+    candidates: list[Path] = [UPLOAD_ROOT]
+    candidates.extend(config.LIBRARY_ROOTS)
+    candidates.extend(config.EXTRA_LIBRARY_ROOTS)
+    candidates.extend(Path(row["path"]) for row in _load_locations())
+    return _dedupe_roots(candidates)
+
+
+def add_location(raw_path: object, name: object = "") -> dict:
+    path = _resolve_path(raw_path)
+    if not path.exists():
+        raise ValueError("That folder does not exist")
+    if not path.is_dir():
+        raise ValueError("That path is a file; import it instead of adding a folder")
+    if str(path) == path.anchor and path.anchor:
+        raise ValueError("Refusing to index an entire filesystem root")
+    try:
+        upload_root = UPLOAD_ROOT.resolve()
+        inside_uploads = path == upload_root or path.is_relative_to(upload_root)
+    except OSError:
+        inside_uploads = False
+    if inside_uploads:
+        raise ValueError("That folder is managed by NIGHTWATCH uploads")
+    for original in config.LIBRARY_ROOTS + config.EXTRA_LIBRARY_ROOTS:
+        try:
+            if original.exists() and original.resolve() == path:
+                raise ValueError("That folder is already part of the built-in library")
+        except OSError:
+            continue
+    with _LOCATIONS_LOCK:
+        rows = _load_locations()
+        if any(os.path.normcase(row["path"]) == os.path.normcase(str(path)) for row in rows):
+            raise ValueError("That folder is already in your library list")
+        row = {"path": str(path), "name": _safe_label(name, path.name), "added": utcnow()}
+        rows.append(row)
+        _save_locations(rows)
+    return row
+
+
+def remove_location(raw_path: object) -> Path:
+    path = _resolve_path(raw_path)
+    with _LOCATIONS_LOCK:
+        rows = _load_locations()
+        kept = [row for row in rows
+                if os.path.normcase(row["path"]) != os.path.normcase(str(path))]
+        if len(kept) == len(rows):
+            raise ValueError("Only a folder you added can be removed")
+        _save_locations(kept)
+    return path
+
+
+def _prettify_root(path: Path) -> str:
+    return path.name.replace("_", " ").replace("-", " ").strip().title() or str(path)
+
+
+def location_rows(db: Database) -> list[dict]:
+    """List every source with its document count, for the management panel."""
+    rows: list[dict] = []
+    seen: set[str] = set()
+
+    def add(path: Path, kind: str, label: str, removable: bool) -> None:
+        try:
+            resolved = path.expanduser().resolve(strict=False)
+        except OSError:
+            resolved = path.expanduser().absolute()
+        key = os.path.normcase(str(resolved))
+        if key in seen:
+            return
+        seen.add(key)
+        rows.append({
+            "path": str(resolved),
+            "label": label,
+            "kind": kind,
+            "exists": resolved.exists(),
+            "removable": removable,
+            "documents": 0,
+        })
+
+    for row in _load_locations():
+        add(Path(row["path"]), "custom", row.get("name") or _prettify_root(Path(row["path"])), True)
+    add(UPLOAD_ROOT, "upload", "My files", False)
+    for original in config.LIBRARY_ROOTS:
+        if original == config.DOC_BUNDLE_DIR:
+            add(original, "bundle", "Downloaded bundle", False)
+        else:
+            add(original, "original", _prettify_root(original), False)
+    for extra in config.EXTRA_LIBRARY_ROOTS:
+        add(extra, "env", _prettify_root(extra), False)
+
+    # Assign each indexed document to the longest matching root. Nested roots
+    # (the managed upload folder lives under the bundle folder) then report
+    # their own files instead of double-counting the parent.
+    keys = [(os.path.normcase(row["path"]), row) for row in rows]
+    try:
+        docs = db.query("SELECT path FROM library_docs")
+    except Exception:
+        docs = []
+    for doc in docs:
+        doc_path = os.path.normcase(os.path.abspath(str(doc["path"] or "")))
+        if not doc_path:
+            continue
+        best = None
+        for key, row in keys:
+            prefix = key.rstrip(os.sep) + os.sep
+            if doc_path == key or doc_path.startswith(prefix):
+                if best is None or len(key) > len(best[0]):
+                    best = (key, row)
+        if best:
+            best[1]["documents"] += 1
+    return rows
+
+
+def prepare_upload(filename: object, collection: object = "My Library") -> Path:
+    name = _safe_filename(filename)
+    directory = _collection_dir(collection)
+    directory.mkdir(parents=True, exist_ok=True)
+    return _unique_target(directory, name)
+
+
+def uploaded_meta(target: Path, collection: object = "My Library") -> dict:
+    label = _safe_label(collection, "My Library")
+    try:
+        size = target.stat().st_size
+    except OSError:
+        size = 0
+    return {
+        "ok": True,
+        "kind": "file",
+        "name": target.name,
+        "path": str(target.resolve()),
+        "collection": label,
+        "size": size,
+    }
+
+
+def import_file(raw_path: object, collection: object = "My Library") -> dict:
+    source = _resolve_path(raw_path)
+    if not source.exists():
+        raise ValueError("That file does not exist")
+    if not source.is_file():
+        raise ValueError("That path is a folder; add it as a library location")
+    _safe_filename(source.name)
+    try:
+        if source.is_relative_to(UPLOAD_ROOT.resolve()):
+            return uploaded_meta(source, collection)
+    except (OSError, ValueError):
+        pass
+    target = prepare_upload(source.name, collection)
+    shutil.copy2(source, target)
+    return uploaded_meta(target, collection)
+
+
+def add_path(raw_path: object, name: object = "", collection: object = "My Library") -> dict:
+    path = _resolve_path(raw_path)
+    if not path.exists():
+        raise ValueError("That path does not exist")
+    if path.is_dir():
+        return {"ok": True, "kind": "folder", "location": add_location(path, name)}
+    if path.is_file():
+        return import_file(path, collection)
+    raise ValueError("That path is neither a folder nor a file")
+
+
+def _indexed_ids_under(db: Database, root: Path) -> list[int]:
+    base = os.path.normcase(str(root))
+    prefix = base.rstrip(os.sep) + os.sep
+    ids = []
+    for row in db.query("SELECT id, path FROM library_docs"):
+        path = os.path.normcase(os.path.abspath(str(row["path"] or "")))
+        if path == base or path.startswith(prefix):
+            ids.append(int(row["id"]))
+    return ids
+
+
+def forget_root(db: Database, root: Path) -> int:
+    """Drop a removed folder's documents from the index; never delete files."""
+    ids = _indexed_ids_under(db, root)
+    if not ids:
+        return 0
+    with db.transaction() as conn:
+        for doc_id in ids:
+            conn.execute("DELETE FROM library_fts WHERE rowid=?", (doc_id,))
+            conn.execute("DELETE FROM library_docs WHERE id=?", (doc_id,))
+    return len(ids)
+
+
+def missing_documents(db: Database, root: Path | None = None) -> list[dict]:
+    rows = db.query("SELECT id, name, path FROM library_docs ORDER BY name")
+    base = os.path.normcase(str(root)) if root is not None else None
+    prefix = (base.rstrip(os.sep) + os.sep) if base else None
+    out = []
+    for row in rows:
+        path = str(row["path"] or "")
+        if base:
+            norm = os.path.normcase(os.path.abspath(path))
+            if norm != base and not norm.startswith(prefix):
+                continue
+        try:
+            if Path(path).is_file():
+                continue
+        except OSError:
+            pass
+        out.append({"id": int(row["id"]), "name": row["name"], "path": path})
+    return out
+
+
+def prune_missing(db: Database, root: Path | None = None) -> dict:
+    """Remove index rows whose files are gone. Files on disk are untouched."""
+    missing = missing_documents(db, root)
+    if not missing:
+        return {"removed": 0, "items": []}
+    ids = [row["id"] for row in missing]
+    with db.transaction() as conn:
+        for doc_id in ids:
+            conn.execute("DELETE FROM library_fts WHERE rowid=?", (doc_id,))
+            conn.execute("DELETE FROM library_docs WHERE id=?", (doc_id,))
+    return {"removed": len(ids), "items": [row["name"] for row in missing[:25]]}
 
 
 def _category(path: Path, root: Path) -> str:
@@ -482,26 +822,43 @@ def _index_worker(db: Database, docs: list[dict], deep: bool, force: bool) -> No
 
 def _index_job(deep: bool, force: bool) -> None:
     """Scan then index entirely off the startup path."""
+    completed = False
     try:
         docs = scan_files()
         _set_job(total=len(docs), message="metadata pass")
         db = Database()
         try:
             _index_worker(db, docs, deep, force)
+            completed = True
         finally:
             db.close()
     except Exception as exc:
         _set_job(running=False, finished=utcnow(), current="",
                  message=f"scan failed: {exc}")
+    if not completed:
+        return
+    # A folder or file may have been added while the deep pass was running.
+    # Start one fresh pass after the worker has marked the job finished.
+    with _JOB_LOCK:
+        rescan = bool(_JOB.get("rescan"))
+        rescan_deep = bool(_JOB.get("rescan_deep"))
+        _JOB["rescan"] = False
+        _JOB["rescan_deep"] = False
+    if rescan:
+        start_index(deep=deep or rescan_deep, force=False)
 
 
 def start_index(deep: bool = True, force: bool = False) -> dict:
     with _JOB_LOCK:
         if _JOB["running"]:
+            _JOB["rescan"] = True
+            if deep:
+                _JOB["rescan_deep"] = True
             return dict(_JOB)
         _JOB.update(running=True, mode="deep" if deep else "metadata", total=0,
                     done=0, errors=0, current="", started=utcnow(),
-                    finished=None, message="scanning")
+                    finished=None, message="scanning", rescan=False,
+                    rescan_deep=False)
     thread = threading.Thread(target=_index_job, args=(deep, force),
                               name="darksec-library-index", daemon=True)
     thread.start()
@@ -885,6 +1242,41 @@ def resolve_doc(rel_path: str) -> Path | None:
         except ValueError:
             continue
     return None
+
+
+def is_managed_path(path: Path) -> bool:
+    """True only for files inside the upload root NightWatch owns."""
+    try:
+        return path.expanduser().resolve().is_relative_to(UPLOAD_ROOT.resolve())
+    except (OSError, ValueError):
+        return False
+
+
+def delete_document(db: Database, doc_id: int) -> dict:
+    """Delete a managed upload and its index row. Never touches other roots."""
+    row = db.one("SELECT id, name, path, rel_path FROM library_docs WHERE id=?", (doc_id,))
+    if not row:
+        raise ValueError("Document not found")
+    raw = str(row["rel_path"] or row["path"] or "")
+    path = resolve_doc(raw) if raw else None
+    if path is None:
+        path = Path(str(row["path"] or ""))
+    if not is_managed_path(path):
+        raise ValueError("Only files in the managed upload library can be deleted")
+    if path.is_file():
+        path.unlink()
+    with db.transaction() as conn:
+        conn.execute("DELETE FROM library_fts WHERE rowid=?", (doc_id,))
+        conn.execute("DELETE FROM library_docs WHERE id=?", (doc_id,))
+    try:
+        root = UPLOAD_ROOT.resolve()
+        parent = path.parent.resolve()
+        while parent != root and parent.is_relative_to(root) and not any(parent.iterdir()):
+            parent.rmdir()
+            parent = parent.parent
+    except OSError:
+        pass
+    return {"ok": True, "name": row["name"]}
 
 
 def stats(db: Database) -> dict:

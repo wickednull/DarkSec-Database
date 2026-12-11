@@ -633,6 +633,22 @@ body.opsec .opsec-mask { -webkit-text-security: disc; }
 .market-arrow.up { color: var(--gain); }
 .market-arrow.down { color: var(--red); }
 .market-arrow.flat { color: var(--muted-2); }
+/* --------------------------------------------------------------- library */
+.library-add { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px dashed var(--line-strong); background: rgba(255,255,255,.012); }
+.library-add.drop { border-color: var(--acc); background: rgba(var(--acc-rgb), .07); }
+.library-collection-field { flex: 0 1 260px; min-width: 200px; }
+.library-collection-field .hint { max-width: 260px; }
+.library-upload-status { display: flex; flex-direction: column; gap: 3px; max-height: 160px; overflow: auto; }
+.library-upload-status:empty { display: none; }
+.upload-line { display: flex; align-items: center; gap: 10px; font-size: 10px; color: var(--muted); border-bottom: 1px dashed var(--line); padding-bottom: 3px; }
+.upload-line .name { flex: 1; min-width: 0; color: var(--text); }
+.upload-line .state { flex: none; max-width: 55%; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-line.ok .state { color: var(--gain); }
+.upload-line.failed .state { color: var(--red); }
+.library-originals { margin-top: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.library-originals > summary { cursor: pointer; font-size: 9px; letter-spacing: .09em; text-transform: uppercase; color: var(--muted); }
+.library-originals > summary:hover { color: var(--text); }
+html[data-scheme="light"] .library-add { background: var(--panel); }
 .stat { padding: 11px 12px; border: 1px solid var(--line); background: rgba(255,255,255,.012); position: relative; min-width: 0; }
 .stat-label { color: var(--muted); font-size: 9px; letter-spacing: .14em; text-transform: uppercase; }
 .stat-value { font-family: var(--font-head); font-size: 24px; line-height: 1.15; color: var(--text-strong); margin-top: 2px; letter-spacing: .02em; }

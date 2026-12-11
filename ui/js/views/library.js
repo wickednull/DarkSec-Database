@@ -2,6 +2,7 @@
 import { api } from "../api.js";
 import {
   h, panel, pageHead, btn, input, select, loading, emptyState, toast, fmt, badge, field,
+  modal, confirmDialog,
 } from "../components.js";
 import { errorBox, progressBar, downloadText } from "./shared.js?v=opsec-1";
 
@@ -148,6 +149,295 @@ export async function render(root, params) {
   );
   root.appendChild(statsRow);
 
+  /* ------------------------------------------------------- library sources */
+  const sourcesPanel = panel({
+    title: "Library sources", icon: "library",
+    sub: "ORIGINAL ARCHIVE + YOUR OWN FOLDERS AND FILES",
+    tools: [btn("REFRESH", { size: "sm", icon: "refresh", onClick: () => render(root, params) })],
+    body: h("div", { class: "col gap-10" }),
+  });
+  root.appendChild(sourcesPanel);
+  const sourcesBody = sourcesPanel.querySelector(".panel-body");
+  let locations = [];
+  let uploadRoot = "";
+
+  const storedCollection = (() => {
+    try { return localStorage.getItem("nightwatch.library.collection") || "My Library"; }
+    catch { return "My Library"; }
+  })();
+  const collectionInput = input({
+    type: "text", value: storedCollection, maxlength: "60", placeholder: "Collection name",
+    autocomplete: "off", spellcheck: false,
+  });
+  const uploadStatus = h("div", { class: "library-upload-status" });
+  const addZone = h("div", { class: "library-add" },
+    h("div", { class: "row wrap gap-8 items-end" },
+      h("div", { class: "library-collection-field" }, field("COLLECTION", collectionInput,
+        "Group files under this folder.")),
+      btn("ADD FILES", { icon: "upload", tone: "primary", onClick: () => chooseFiles() }),
+      btn("ADD FOLDER OR FILE", { icon: "plus", tone: "ghost", onClick: () => openAddPath() })),
+    h("div", { class: "tiny muted",
+      text: "Drag files here or use ADD FILES. Uploads are copied into the managed library; folders are indexed where they already live. The original NIGHTWATCH library is never moved or modified." }),
+    uploadStatus);
+
+  for (const evt of ["dragenter", "dragover"]) {
+    addZone.addEventListener(evt, (e) => { e.preventDefault(); addZone.classList.add("drop"); });
+  }
+  for (const evt of ["dragleave", "dragend"]) {
+    addZone.addEventListener(evt, () => addZone.classList.remove("drop"));
+  }
+  addZone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    addZone.classList.remove("drop");
+    const files = [...(e.dataTransfer?.files || [])];
+    if (files.length) uploadFiles(files);
+  });
+
+  const sourceKinds = {
+    original: ["ORIGINAL", "muted"],
+    env: ["ENV", "cyan"],
+    custom: ["CUSTOM", "green"],
+    upload: ["MY FILES", "green"],
+    bundle: ["BUNDLE", "muted"],
+  };
+
+  function collectionLabel() {
+    const label = collectionInput.value.trim() || "My Library";
+    try { localStorage.setItem("nightwatch.library.collection", label); } catch {}
+    return label;
+  }
+
+  async function loadSources() {
+    try {
+      const res = await api.get("/api/library/locations");
+      locations = res.locations || [];
+      uploadRoot = res.upload_root || "";
+      renderSources();
+    } catch (err) {
+      sourcesBody.replaceChildren(errorBox(err), addZone);
+    }
+  }
+
+  function sourceRow(loc) {
+    const [label, tone] = sourceKinds[loc.kind] || ["LIBRARY", "muted"];
+    const row = h("div", { class: `list-item ${loc.exists ? "" : "warn"}`.trim() });
+    row.appendChild(badge(label, tone));
+    const main = h("div", { class: "li-main" });
+    main.appendChild(h("div", { class: "li-title truncate", title: loc.path, text: loc.label || loc.path }));
+    main.appendChild(h("div", { class: "li-sub truncate", title: loc.path,
+      text: `${fmt.num(loc.documents || 0, 0)} indexed · ${loc.path}${loc.exists ? "" : " · MISSING"}` }));
+    row.appendChild(main);
+    if (loc.removable) {
+      row.appendChild(btn("REMOVE", { size: "sm", tone: "ghost", onClick: () => removeLocation(loc) }));
+    }
+    return row;
+  }
+
+  function renderSources() {
+    const mine = locations.filter((loc) => loc.kind !== "original" && loc.kind !== "bundle");
+    const builtins = locations.filter((loc) => loc.kind === "original" || loc.kind === "bundle");
+    const list = h("div", { class: "list" });
+    for (const loc of mine) list.appendChild(sourceRow(loc));
+    if (builtins.length) {
+      const total = builtins.reduce((sum, loc) => sum + (loc.documents || 0), 0);
+      const details = h("details", { class: "library-originals" },
+        h("summary", {},
+          h("span", { text: `Built-in library · ${builtins.length} folder(s) · ${fmt.num(total, 0)} indexed · read-only` })));
+      const inner = h("div", { class: "list mt-8" });
+      for (const loc of builtins) inner.appendChild(sourceRow(loc));
+      details.appendChild(inner);
+      list.appendChild(details);
+    }
+    sourcesBody.replaceChildren(list, addZone);
+  }
+
+  async function removeLocation(loc) {
+    const ok = await confirmDialog({
+      title: "Remove this library folder?",
+      message: `Remove “${loc.label}” from the index? ${loc.documents || 0} document(s) will be forgotten, but the files on disk are not deleted.`,
+      confirmText: "REMOVE",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const out = await api.del(`/api/library/locations?path=${encodeURIComponent(loc.path)}`);
+      toast(`Removed ${out.removed || 0} indexed document(s); files untouched`);
+      render(root, params);
+    } catch (err) {
+      toast(err.message || "Could not remove the folder", "error");
+    }
+  }
+
+  async function chooseFiles() {
+    if (window.darksecDesktop?.pickPath) {
+      try {
+        const res = await window.darksecDesktop.pickPath("files");
+        if (!res.canceled && (res.paths || []).length) importPaths(res.paths);
+      } catch (err) {
+        toast(err.message || "Could not open the file picker", "error");
+      }
+      return;
+    }
+    const picker = document.createElement("input");
+    picker.type = "file";
+    picker.multiple = true;
+    picker.accept = ".pdf,.epub,.djvu,.cbz,.txt,.md,.html,.htm";
+    picker.style.display = "none";
+    picker.addEventListener("change", () => {
+      const files = [...(picker.files || [])];
+      picker.remove();
+      if (files.length) uploadFiles(files);
+    }, { once: true });
+    picker.addEventListener("cancel", () => picker.remove(), { once: true });
+    document.body.appendChild(picker);
+    picker.click();
+  }
+
+  async function importPaths(paths) {
+    const collection = collectionLabel();
+    uploadStatus.replaceChildren();
+    let ok = 0;
+    let failed = 0;
+    for (const raw of paths) {
+      const name = String(raw).split(/[\\/]/).filter(Boolean).pop() || String(raw);
+      const state = h("span", { class: "state", text: "importing…" });
+      const line = h("div", { class: "upload-line" },
+        h("span", { class: "name truncate", title: String(raw), text: name }), state);
+      uploadStatus.appendChild(line);
+      try {
+        const out = await api.post("/api/library/add-path", {
+          path: String(raw), collection,
+        });
+        const label = out.kind === "folder" ? "folder added" : `saved as ${out.name}`;
+        state.textContent = label;
+        line.classList.add("ok");
+        ok += 1;
+      } catch (err) {
+        state.textContent = err.message || "import failed";
+        line.classList.add("failed");
+        failed += 1;
+      }
+    }
+    toast(`Added ${ok} item(s)${failed ? `, ${failed} failed` : ""}`, failed ? "warn" : "ok");
+    if (ok) {
+      await loadSources();
+      startIndex(false);
+    }
+  }
+
+  async function uploadFiles(files) {
+    const collection = collectionLabel();
+    uploadStatus.replaceChildren();
+    let ok = 0;
+    let failed = 0;
+    for (const file of files) {
+      const state = h("span", { class: "state", text: "uploading…" });
+      const line = h("div", { class: "upload-line" },
+        h("span", { class: "name truncate", title: file.name, text: file.name }), state);
+      uploadStatus.appendChild(line);
+      try {
+        const out = await api.upload(
+          `/api/library/upload?name=${encodeURIComponent(file.name)}&collection=${encodeURIComponent(collection)}`,
+          file,
+        );
+        state.textContent = `saved as ${out.name}`;
+        line.classList.add("ok");
+        ok += 1;
+      } catch (err) {
+        state.textContent = err.message || "upload failed";
+        line.classList.add("failed");
+        failed += 1;
+      }
+    }
+    toast(`Uploaded ${ok} file(s)${failed ? `, ${failed} failed` : ""}`, failed ? "warn" : "ok");
+    if (ok) {
+      await loadSources();
+      startIndex(false);
+    }
+  }
+
+  function openAddPath() {
+    const pathInput = input({
+      type: "text", placeholder: "/home/you/books or /home/you/manual.pdf",
+      autocomplete: "off", spellcheck: false,
+    });
+    const nameInput = input({ type: "text", placeholder: "Optional label for a folder", maxlength: "60" });
+    const dialog = modal({
+      title: "Add a folder or file",
+      sub: "LOCAL PATHS ONLY · NOTHING IS UPLOADED",
+      body: h("div", { class: "col gap-10" },
+        field("FOLDER OR FILE PATH", pathInput,
+          "Folders are indexed in place. A single file is copied into the managed library."),
+        window.darksecDesktop?.pickPath ? h("div", { class: "row wrap gap-6" },
+          btn("BROWSE FOLDER", { size: "sm", icon: "library", onClick: async () => {
+            const res = await window.darksecDesktop.pickPath("folder");
+            if (!res.canceled && (res.paths || []).length) pathInput.value = res.paths[0];
+          } }),
+          btn("BROWSE FILES", { size: "sm", icon: "upload", onClick: async () => {
+            const res = await window.darksecDesktop.pickPath("files");
+            if (!res.canceled && (res.paths || []).length) {
+              dialog.close();
+              importPaths(res.paths);
+            }
+          } })) : null,
+        field("LABEL (FOLDER ONLY)", nameInput, "Optional; defaults to the folder name."),
+        h("div", { class: "tiny muted",
+          text: `Files are copied into ${uploadRoot || "the managed library"}. Folders are never modified.` })),
+      actions: [
+        btn("CANCEL", { tone: "ghost", onClick: () => dialog.close() }),
+        btn("ADD", { tone: "primary", icon: "plus", onClick: submit }),
+      ],
+    });
+
+    async function submit() {
+      const raw = pathInput.value.trim();
+      if (!raw) {
+        toast("Enter a folder or file path", "warn");
+        pathInput.focus();
+        return;
+      }
+      try {
+        const out = await api.post("/api/library/add-path", {
+          path: raw,
+          name: nameInput.value.trim(),
+          collection: collectionLabel(),
+        });
+        dialog.close();
+        toast(out.kind === "folder"
+          ? "Folder added; index it to make it searchable"
+          : "File imported into the managed library");
+        await loadSources();
+        startIndex(false);
+      } catch (err) {
+        toast(err.message || "Could not add that path", "error");
+      }
+    }
+  }
+
+  async function checkMissing() {
+    try {
+      const res = await api.get("/api/library/missing");
+      if (!res.count) {
+        toast("No missing files in the index");
+        return;
+      }
+      const ok = await confirmDialog({
+        title: "Remove missing index entries?",
+        message: `${res.count} indexed document(s) no longer exist at their recorded paths. Remove them from the search index? No files are deleted. If a removable drive is unplugged, reconnect it first.`,
+        confirmText: "REMOVE ENTRIES",
+        danger: true,
+      });
+      if (!ok) return;
+      const out = await api.post("/api/library/prune-missing", {});
+      toast(`Removed ${out.removed || 0} stale index entr${out.removed === 1 ? "y" : "ies"}`);
+      render(root, params);
+    } catch (err) {
+      toast(err.message || "Could not check the index", "error");
+    }
+  }
+
+  await loadSources();
+
   /* -------------------------------------------------------------- indexing */
   const jobBox = h("div", { class: "col" });
   const jobPanel = panel({
@@ -169,6 +459,7 @@ export async function render(root, params) {
     btn("INDEX METADATA", { size: "sm", onClick: () => startIndex(false) }),
     btn("INDEX FULL TEXT", { size: "sm", tone: "primary", onClick: () => startIndex(true) }),
     btn("FORCE RE-EXTRACT", { size: "sm", tone: "amber", onClick: () => startIndex(true, true) }),
+    btn("CHECK MISSING FILES", { size: "sm", tone: "ghost", onClick: checkMissing }),
   );
   jobBox.appendChild(indexActions);
 
@@ -278,6 +569,24 @@ async function renderDocument(root, params) {
   }
 
   root.replaceChildren();
+  const deleteFileBtn = doc.managed ? btn("DELETE FILE", {
+    icon: "trash", tone: "danger", onClick: async () => {
+      const ok = await confirmDialog({
+        title: "Delete managed file?",
+        message: `Delete “${doc.name}” from the managed library? The file is removed from disk; this cannot be undone.`,
+        confirmText: "DELETE",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        await api.del(`/api/library/doc/${docId}/file`);
+        toast("Managed file deleted");
+        location.hash = "#/library";
+      } catch (err) {
+        toast(err.message || "Could not delete the file", "error");
+      }
+    },
+  }) : null;
   root.appendChild(pageHead({
     kicker: `COMMAND // LIBRARY // ${doc.category || "UNFILED"}`,
     title: doc.name,
@@ -286,6 +595,7 @@ async function renderDocument(root, params) {
       btn("BACK", { icon: "chevron-left", onClick: () => { location.hash = "#/library"; } }),
       btn("DOWNLOAD", { icon: "download", onClick: () => { location.href = `/api/library/doc/${docId}/file?download=true`; } }),
       btn("OPEN RAW", { icon: "link", onClick: () => window.open(`/api/library/doc/${docId}/file`, "_blank", "noopener") }),
+      ...(deleteFileBtn ? [deleteFileBtn] : []),
     ],
   }));
 
@@ -296,6 +606,7 @@ async function renderDocument(root, params) {
       kvLine("Category", doc.category || "—"),
       kvLine("Size", fmt.bytes(doc.size)),
       kvLine("Text indexed", doc.text_available ? "YES" : "NO"),
+      kvLine("Source", doc.managed ? "Managed upload · deletable" : "Indexed in place · files untouched"),
       kvLine("Relative path", doc.rel_path || "—"),
       kvLine("Modified", doc.mtime ? new Date(doc.mtime * 1000).toLocaleString() : "—"),
     ),

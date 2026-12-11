@@ -1,9 +1,10 @@
 # Screenshots
 
 Captured from a throwaway demo profile at 1600 px wide. The dashboard shots are
-1600×1450 (1600×1250 for Operations) so the full command board is visible. The
-callsign, position, records and Delamain conversation are sample data; no real
-operator position or vault contents are shown.
+1600×1450 (1600×1250 for Operations) and the document library shot is 1600×1100
+so the full command board and source panel are visible. The callsign, position,
+records and Delamain conversation are sample data; no real operator position or
+vault contents are shown.
 
 ## Files
 

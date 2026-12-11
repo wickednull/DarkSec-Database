@@ -108,11 +108,15 @@ export function promptVaultUnlock(detail = "") {
 }
 
 async function request(path, opts = {}) {
-  const { method = "GET", body, headers = {}, signal, raw = false, _allowVaultUnlock = true } = opts;
+  const { method = "GET", body, headers = {}, signal, raw = false, rawBody = false, _allowVaultUnlock = true } = opts;
   const reqOpts = { method, credentials: "same-origin", signal, headers: { ...JSON_HEADERS, ...headers } };
   if (body !== undefined) {
-    reqOpts.headers["Content-Type"] = "application/json";
-    reqOpts.body = JSON.stringify(body);
+    if (rawBody) {
+      reqOpts.body = body;
+    } else {
+      reqOpts.headers["Content-Type"] = "application/json";
+      reqOpts.body = JSON.stringify(body);
+    }
   }
   if (method !== "GET" && method !== "HEAD") {
     const token = csrfToken();
@@ -157,6 +161,7 @@ export const api = {
   put: (path, body = {}, opts = {}) => request(path, { ...opts, method: "PUT", body }),
   patch: (path, body = {}, opts = {}) => request(path, { ...opts, method: "PATCH", body }),
   del: (path, opts = {}) => request(path, { ...opts, method: "DELETE" }),
+  upload: (path, file, opts = {}) => request(path, { ...opts, method: "POST", body: file, rawBody: true }),
   raw: (path, opts = {}) => request(path, { ...opts, raw: true }),
   text: (path, opts = {}) => request(path, { ...opts, raw: false }),
 };

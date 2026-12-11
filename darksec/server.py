@@ -3248,6 +3248,12 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         if not condition:
             raise HTTPException(status_code=status, detail=message)
 
+    def local_only(request: Request, what: str = "Library source changes"):
+        host = (request.url.hostname or "").lower()
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            raise HTTPException(status_code=403,
+                                detail=f"{what} are limited to this machine")
+
     @app.exception_handler(ValueError)
     async def value_error(_request: Request, exc: ValueError):
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -5737,6 +5743,137 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
     def library_stats(request: Request):
         return library.stats(db(request))
 
+    @app.get("/api/library/locations")
+    def library_locations(request: Request):
+        d = db(request)
+        return {"locations": library.location_rows(d), "upload_root": str(library.UPLOAD_ROOT)}
+
+    @app.post("/api/library/locations")
+    def library_location_add(request: Request, payload: dict = Body(default={})):
+        local_only(request)
+        payload = payload if isinstance(payload, dict) else {}
+        try:
+            row = library.add_location(payload.get("path") or "", payload.get("name") or "")
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        d = db(request)
+        d.audit("LIBRARY_LOCATION_ADD", f"path={row.get('path')} name={row.get('name')}",
+                request.client.host if request.client else "")
+        return {"ok": True, "location": row, "locations": library.location_rows(d)}
+
+    @app.delete("/api/library/locations")
+    def library_location_remove(request: Request, path: str = Query(...)):
+        local_only(request)
+        try:
+            root = library.remove_location(path)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        d = db(request)
+        removed = library.forget_root(d, root)
+        d.audit("LIBRARY_LOCATION_REMOVE", f"path={root} removed={removed}",
+                request.client.host if request.client else "")
+        return {"ok": True, "removed": removed, "locations": library.location_rows(d)}
+
+    @app.post("/api/library/add-path")
+    def library_add_path(request: Request, payload: dict = Body(default={})):
+        local_only(request)
+        payload = payload if isinstance(payload, dict) else {}
+        try:
+            out = library.add_path(payload.get("path") or "", payload.get("name") or "",
+                                   payload.get("collection") or "My Library")
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        d = db(request)
+        d.audit("LIBRARY_ADD_PATH",
+                f"kind={out.get('kind')} path={out.get('path') or (out.get('location') or {}).get('path')}"[:500],
+                request.client.host if request.client else "")
+        out["locations"] = library.location_rows(d)
+        return out
+
+    @app.post("/api/library/import")
+    def library_import(request: Request, payload: dict = Body(default={})):
+        local_only(request)
+        payload = payload if isinstance(payload, dict) else {}
+        try:
+            out = library.import_file(payload.get("path") or "",
+                                      payload.get("collection") or "My Library")
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        d = db(request)
+        d.audit("LIBRARY_IMPORT_FILE", f"path={out.get('path')}"[:500],
+                request.client.host if request.client else "")
+        out["locations"] = library.location_rows(d)
+        return out
+
+    @app.post("/api/library/upload")
+    async def library_upload(request: Request, name: str = Query(...),
+                             collection: str = Query("My Library")):
+        length = request.headers.get("content-length")
+        if length:
+            try:
+                if int(length) > library.MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="File exceeds the 256 MB upload limit")
+            except ValueError:
+                pass
+        try:
+            target = library.prepare_upload(name, collection)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        size = 0
+        try:
+            with target.open("wb") as handle:
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    size += len(chunk)
+                    if size > library.MAX_UPLOAD_BYTES:
+                        raise HTTPException(status_code=413,
+                                            detail="File exceeds the 256 MB upload limit")
+                    handle.write(chunk)
+            if size == 0:
+                raise HTTPException(status_code=400, detail="File is empty")
+        except HTTPException:
+            target.unlink(missing_ok=True)
+            raise
+        except Exception as exc:
+            target.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail=f"Upload failed: {exc}")
+        d = db(request)
+        out = library.uploaded_meta(target, collection)
+        d.audit("LIBRARY_UPLOAD", f"path={out.get('path')} bytes={size}"[:500],
+                request.client.host if request.client else "")
+        out["locations"] = library.location_rows(d)
+        return out
+
+    @app.get("/api/library/missing")
+    def library_missing(request: Request, root: str = ""):
+        d = db(request)
+        root_path = None
+        if root.strip():
+            try:
+                root_path = library.resolve_path(root)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        items = library.missing_documents(d, root_path)
+        return {"count": len(items), "items": items[:50]}
+
+    @app.post("/api/library/prune-missing")
+    def library_prune_missing(request: Request, payload: dict = Body(default={})):
+        local_only(request)
+        payload = payload if isinstance(payload, dict) else {}
+        d = db(request)
+        root_path = None
+        raw_root = str(payload.get("root") or "").strip()
+        if raw_root:
+            try:
+                root_path = library.resolve_path(raw_root)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        result = library.prune_missing(d, root_path)
+        d.audit("LIBRARY_PRUNE_MISSING", f"removed={result.get('removed')} root={raw_root or 'all'}",
+                request.client.host if request.client else "")
+        return result
+
     @app.post("/api/library/index")
     def library_index(request: Request, payload: dict = Body(default={})):
         state = library.start_index(deep=bool(payload.get("deep", True)),
@@ -5795,7 +5932,20 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         out = dict(row)
         out.pop("text", None)
         out["text_available"] = bool(row["text"])
+        out["managed"] = library.is_managed_path(Path(row["path"] or ""))
         return out
+
+    @app.delete("/api/library/doc/{doc_id}/file")
+    def library_doc_delete(request: Request, doc_id: int):
+        local_only(request, "Deleting managed library files")
+        d = db(request)
+        try:
+            result = library.delete_document(d, doc_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        d.audit("LIBRARY_DELETE_FILE", f"id={doc_id} name={result.get('name')}",
+                request.client.host if request.client else "")
+        return result
 
     @app.get("/api/library/doc/{doc_id}/text", response_class=PlainTextResponse)
     def library_doc_text(request: Request, doc_id: int):

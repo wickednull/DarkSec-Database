@@ -426,6 +426,156 @@ def test_library_stats_and_empty_search(client):
     assert search.get("items") == []
 
 
+def test_library_custom_locations_and_forget(client, tmp_path):
+    from darksec import config
+    from darksec.db import Database
+
+    folder = (tmp_path / "field-library").resolve()
+    folder.mkdir()
+    doc = folder / "field-notes.txt"
+    doc.write_text("field notes")
+    db = Database(config.DB_PATH)
+    doc_id = db.insert("library_docs", {
+        "path": str(doc), "name": doc.name, "category": "FIELD LIBRARY",
+        "rel_path": str(doc), "size": doc.stat().st_size, "mtime": doc.stat().st_mtime,
+        "text": "field notes", "chars": 11,
+    })
+    db.fts_upsert(doc_id, doc.name, str(doc), "FIELD LIBRARY", "field notes")
+    try:
+        added = client.post("/api/library/locations",
+                            json={"path": str(folder), "name": "Field Library"})
+        assert added.status_code == 200
+        locations = added.json()["locations"]
+        custom = next(loc for loc in locations if loc["kind"] == "custom")
+        assert custom["path"] == str(folder)
+        assert custom["removable"] is True
+        assert custom["documents"] >= 1
+        assert any(loc["kind"] == "upload" for loc in locations)
+        original = next(loc for loc in locations if loc["kind"] == "original")
+        assert original["removable"] is False
+
+        # The built-in library cannot be removed through this route.
+        protected = client.delete("/api/library/locations",
+                                  params={"path": original["path"]})
+        assert protected.status_code == 400
+
+        removed = client.delete("/api/library/locations", params={"path": str(folder)})
+        assert removed.status_code == 200
+        assert removed.json()["removed"] >= 1
+        assert db.one("SELECT 1 FROM library_docs WHERE id=?", (doc_id,)) is None
+    finally:
+        client.delete("/api/library/locations", params={"path": str(folder)})
+        db.execute("DELETE FROM library_fts WHERE rowid=?", (doc_id,))
+        db.execute("DELETE FROM library_docs WHERE id=?", (doc_id,))
+        db.close()
+
+
+def test_library_upload_sanitizes_and_rejects(client):
+    from pathlib import Path
+
+    from darksec import library
+
+    out = client.post("/api/library/upload",
+                      params={"name": "../api-upload.txt", "collection": "API Test"},
+                      content=b"hello library")
+    assert out.status_code == 200
+    path = Path(out.json()["path"])
+    try:
+        assert path.is_file()
+        assert path.read_text() == "hello library"
+        assert path.name.startswith("api-upload")
+        assert library.UPLOAD_ROOT.resolve() in path.resolve().parents
+        assert out.json()["collection"] == "API Test"
+        rejected = client.post("/api/library/upload",
+                               params={"name": "not-a-document.exe"}, content=b"x")
+        assert rejected.status_code == 400
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def test_library_delete_only_managed_uploads(client, tmp_path):
+    from pathlib import Path
+
+    from darksec import config
+    from darksec.db import Database
+
+    out = client.post("/api/library/upload",
+                      params={"name": "delete-me.txt", "collection": "API Test"},
+                      content=b"delete me").json()
+    path = Path(out["path"])
+    original = tmp_path / "original-field-note.txt"
+    original.write_text("keep me")
+    db = Database(config.DB_PATH)
+    managed_id = db.insert("library_docs", {
+        "path": str(path), "name": path.name, "category": "API TEST",
+        "rel_path": str(path), "size": 9, "mtime": 1, "text": "delete me", "chars": 9,
+    })
+    db.fts_upsert(managed_id, path.name, str(path), "API TEST", "delete me")
+    original_id = db.insert("library_docs", {
+        "path": str(original), "name": original.name, "category": "TEST",
+        "rel_path": str(original), "size": 7, "mtime": 1, "text": "keep me", "chars": 7,
+    })
+    db.fts_upsert(original_id, original.name, str(original), "TEST", "keep me")
+    try:
+        refused = client.delete(f"/api/library/doc/{original_id}/file")
+        assert refused.status_code == 400
+        assert original.exists()
+
+        deleted = client.delete(f"/api/library/doc/{managed_id}/file")
+        assert deleted.status_code == 200
+        assert not path.exists()
+        assert db.one("SELECT 1 FROM library_docs WHERE id=?", (managed_id,)) is None
+    finally:
+        db.execute("DELETE FROM library_fts WHERE rowid IN (?,?)", (managed_id, original_id))
+        db.execute("DELETE FROM library_docs WHERE id IN (?,?)", (managed_id, original_id))
+        db.close()
+        path.unlink(missing_ok=True)
+
+
+def test_library_add_path_and_prune_missing(client, tmp_path):
+    from pathlib import Path
+
+    from darksec import config
+    from darksec.db import Database
+
+    source = tmp_path / "imported-manual.txt"
+    source.write_text("imported copy")
+    imported = client.post("/api/library/add-path", json={
+        "path": str(source), "collection": "API Test",
+    })
+    assert imported.status_code == 200
+    out = imported.json()
+    assert out["kind"] == "file"
+    copied = Path(out["path"])
+    folder = tmp_path / "added-as-folder"
+    try:
+        assert copied.is_file() and copied.read_text() == "imported copy"
+
+        folder.mkdir()
+        added = client.post("/api/library/add-path", json={"path": str(folder), "name": "Added Folder"})
+        assert added.status_code == 200 and added.json()["kind"] == "folder"
+
+        db = Database(config.DB_PATH)
+        missing = str((tmp_path / "gone.pdf").resolve())
+        row_id = db.insert("library_docs", {
+            "path": missing, "name": "gone.pdf", "category": "TEST",
+            "rel_path": missing, "size": 1, "mtime": 1, "text": "", "chars": 0,
+        })
+        try:
+            preview = client.get("/api/library/missing", params={"root": str(tmp_path)}).json()
+            assert preview["count"] >= 1
+            pruned = client.post("/api/library/prune-missing", json={"root": str(tmp_path)}).json()
+            assert pruned["removed"] >= 1
+            assert db.one("SELECT 1 FROM library_docs WHERE id=?", (row_id,)) is None
+        finally:
+            db.execute("DELETE FROM library_fts WHERE rowid=?", (row_id,))
+            db.execute("DELETE FROM library_docs WHERE id=?", (row_id,))
+            db.close()
+    finally:
+        copied.unlink(missing_ok=True)
+        client.delete("/api/library/locations", params={"path": str(folder)})
+
+
 # -------------------------------------------------------------------- vault
 def test_vault_lifecycle(client):
     assert client.get("/api/vault/status").json()["configured"] is False

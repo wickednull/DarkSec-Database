@@ -262,6 +262,29 @@ ipcMain.handle("darksec:open-path", async (_event, target) => {
   }
 });
 
+// Native picker so the library can add a folder in place or import files
+// without pushing them through the browser upload path.
+ipcMain.handle("darksec:pick-path", async (event, kind) => {
+  const mode = kind === "folder" ? "folder" : "files";
+  const options = {
+    title: mode === "folder" ? "Add a library folder" : "Add documents to the library",
+    properties: mode === "folder" ? ["openDirectory"] : ["openFile", "multiSelections"],
+  };
+  if (mode !== "folder") {
+    options.filters = [{
+      name: "Documents",
+      extensions: ["pdf", "epub", "djvu", "cbz", "txt", "md", "html", "htm"],
+    }];
+  }
+  try {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    return { canceled: !!result.canceled, paths: result.filePaths || [] };
+  } catch (err) {
+    return { canceled: true, paths: [], error: String((err && err.message) || err) };
+  }
+});
+
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   try {
