@@ -372,9 +372,7 @@ def live_satellites(db: Database, observer_lat: float, observer_lon: float,
         items = payload.get("items") or []
     except Exception:
         return out
-    from datetime import datetime as _dt, timedelta as _td
     from sgp4.api import Satrec
-    from sgp4 import propagation
     now = datetime.now(timezone.utc)
     theta = _gmst_rad(now)
     obs = _observer_ecef(observer_lat, observer_lon)
@@ -384,10 +382,8 @@ def live_satellites(db: Database, observer_lat: float, observer_lon: float,
             continue
         try:
             sat = Satrec.twoline2rv(line1, line2)
-            epoch = _dt(2000 + int(str(sat.epochyr or "20")), 1, 1, tzinfo=timezone.utc) + _td(days=float(sat.epochdays))
-            tsince = (now - epoch).total_seconds() / 60.0
-            r, velocity = propagation.sgp4(sat, tsince)
-            if sat.error or not r:
+            err, r, velocity = _sgp4_position(sat, now)
+            if err or sat.error or not r:
                 continue
             radius = math.sqrt(sum(c * c for c in r))
             alt_km = radius - 6371.0
@@ -495,10 +491,7 @@ def satellite_track(db: Database, norad: int, minutes: int = 90,
         return {"norad": int(norad), "name": "", "points": [], "error": "Satellite TLE not found"}
     try:
         from sgp4.api import Satrec
-        from sgp4 import propagation
         sat = Satrec.twoline2rv(item["line1"], item["line2"])
-        epoch = datetime(2000 + int(str(sat.epochyr or "20")), 1, 1,
-                         tzinfo=timezone.utc) + timedelta(days=float(sat.epochdays))
     except Exception as exc:
         return {"norad": int(norad), "name": item.get("name") or "", "points": [],
                 "error": f"TLE parse failed: {str(exc)[:120]}"}
@@ -511,7 +504,9 @@ def satellite_track(db: Database, norad: int, minutes: int = 90,
     points: list[dict] = []
     while stamp <= end:
         try:
-            r, _v = propagation.sgp4(sat, (stamp - epoch).total_seconds() / 60.0)
+            err, r, _v = _sgp4_position(sat, stamp)
+            if err:
+                r = None
         except Exception:
             r = None
         if r:
@@ -584,6 +579,18 @@ def _gmst_rad(dt: datetime) -> float:
     days = seconds / 86400.0
     gmst_deg = 280.46061837 + 360.98564736629 * days
     return math.radians(gmst_deg % 360.0)
+
+
+def _sgp4_position(sat, when: datetime):
+    """Propagate one Satrec at a UTC datetime.
+
+    Uses the stable ``Satrec.sgp4(jd, fr)`` API; newer sgp4 releases removed
+    the old ``propagation.sgp4(sat, tsince_minutes)`` path.
+    """
+    from sgp4.api import jday
+    jd, fr = jday(when.year, when.month, when.day, when.hour, when.minute,
+                  when.second + when.microsecond / 1_000_000.0)
+    return sat.sgp4(jd, fr)
 
 
 def _look_angles(r_eci: tuple[float, float, float], dt: datetime,
@@ -679,7 +686,6 @@ def next_satellite_passes(db: Database, observer_lat: float, observer_lon: float
 
     try:
         from sgp4.api import Satrec
-        from sgp4 import propagation
     except Exception:
         return []
 
@@ -693,15 +699,15 @@ def next_satellite_passes(db: Database, observer_lat: float, observer_lon: float
         name = str(it.get("name") or "UNKNOWN")
         try:
             sat = Satrec.twoline2rv(it["line1"], it["line2"])
-            epoch = datetime(2000 + int(str(sat.epochyr or "20")), 1, 1,
-                             tzinfo=timezone.utc) + timedelta(days=float(sat.epochdays))
         except Exception:
             continue
         current = None
         stamp = now
         while stamp <= horizon:
             try:
-                r, _v = propagation.sgp4(sat, (stamp - epoch).total_seconds() / 60.0)
+                err, r, _v = _sgp4_position(sat, stamp)
+                if err:
+                    r = None
             except Exception:
                 r = None
             if getattr(sat, "error", False):
