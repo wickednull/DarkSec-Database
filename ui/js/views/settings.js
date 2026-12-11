@@ -35,6 +35,7 @@ export async function render(root, params = {}) {
   let libStats = status.library || {};
 
   root.replaceChildren();
+  root.classList.add("settings-page");
   root.appendChild(pageHead({
     kicker: "SYSTEM // CONFIGURATION",
     title: "System Settings",
@@ -102,11 +103,33 @@ export async function render(root, params = {}) {
     const button = h("button", {
       type: "button", class: "settings-nav-btn", title: section.title,
       onClick: () => jumpToSection(section.id),
-    }, icon(section.icon), h("span", { text: section.label }));
+    }, h("span", { class: "settings-nav-num", text: section.num }),
+       h("span", { text: section.label }));
     navButtons[section.id] = button;
     nav.appendChild(button);
   }
   root.appendChild(nav);
+
+  // Compact overview strip so the page opens with useful context instead of a
+  // wall of controls. Values are read from the status payload already loaded
+  // above; nothing here triggers extra network work.
+  const position = positionConfidence(settings);
+  const vault = status.vault || {};
+  const readiness = status.readiness || {};
+  const overviewItems = [
+    ["BUILD", `v${status.version || "?"}`, ""],
+    ["POSITION", position.mapLabel || "UNVERIFIED", position.tone === "danger" ? "red" : position.tone === "warn" ? "amber" : ""],
+    ["LINK", status.online ? "ONLINE" : "OFFLINE", status.online ? "green" : "amber"],
+    ["VAULT", !vault.configured ? "NOT SET" : vault.unlocked ? "UNLOCKED" : "LOCKED",
+      !vault.configured ? "muted" : vault.unlocked ? "amber" : "green"],
+    ["READINESS", readiness.score != null ? `${readiness.score} ${readiness.band || ""}`.trim() : "—",
+      readiness.score != null && readiness.score < 60 ? "amber" : "green"],
+    ["LIBRARY", `${libStats.documents || 0} docs`, ""],
+  ];
+  root.appendChild(h("div", { class: "settings-overview" },
+    ...overviewItems.map(([label, value, tone]) => h("div", { class: "settings-overview-item" },
+      h("span", { class: "so-label", text: label }),
+      h("b", { class: `so-value ${tone}`.trim(), text: value })))));
   setActiveSection(SETTINGS_SECTIONS[0].id);
 
   if (scrollHost) {
@@ -222,7 +245,7 @@ export async function render(root, params = {}) {
   const opsec = checkbox("OPSEC blackout on start", !!settings.opsec_mode);
 
   const identity = panel({
-    title: "Identity & display",
+    title: "Operator profile",
     icon: "settings",
     cls: "span-2",
     body: h("div", { class: "col" },
@@ -3046,5 +3069,6 @@ export async function render(root, params = {}) {
     if (cachePollTimer) clearTimeout(cachePollTimer);
     if (cacheStatusPollTimer) clearTimeout(cacheStatusPollTimer);
     for (const fn of cleanups) try { fn(); } catch {}
+    root.classList.remove("settings-page");
   };
 }
