@@ -155,16 +155,23 @@ MIN_REQUEST_INTERVAL = 0.12  # seconds between display-driven upstream requests
 # readers, while OSM/OpenTopoMap are kept deliberately slow.
 BULK_DEFAULT_INTERVAL = 0.04
 BULK_INTERVALS = {
-    "esri_imagery": 0.04, "esri_street": 0.04,
-    "esri_labels_places": 0.04, "esri_labels_roads": 0.04,
+    "esri_imagery": 0.08, "esri_street": 0.08,
+    "esri_labels_places": 0.08, "esri_labels_roads": 0.08,
     "usgs_topo": 0.08, "usgs_imagery": 0.08,
     "carto_dark": 0.05, "opentopomap": 0.25, "osm": 1.0,
+}
+# A pack with imagery plus both label overlays talks to the same Esri host.
+# Keep the combined rate polite so one provider block does not take out a
+# multi-hour download halfway through.
+BULK_HOST_INTERVALS = {
+    "server.arcgisonline.com": 0.10,
+    "basemap.nationalmap.gov": 0.12,
 }
 BULK_REQUEST_TIMEOUT = 12
 BULK_DEFAULT_WORKERS = 4
 BULK_WORKERS = {
-    "esri_imagery": 6, "esri_street": 6,
-    "esri_labels_places": 6, "esri_labels_roads": 6,
+    "esri_imagery": 4, "esri_street": 4,
+    "esri_labels_places": 4, "esri_labels_roads": 4,
     "usgs_topo": 4, "usgs_imagery": 4,
     "carto_dark": 4, "opentopomap": 2, "osm": 1,
 }
@@ -267,6 +274,12 @@ def reset_runtime_caches() -> None:
     _invalidate_mem()
     with _cache_root_lock:
         _ready_dirs.clear()
+    with _source_fail_lock:
+        _source_offline_until.clear()
+    with _source_block_lock:
+        _source_blocked_until.clear()
+        _source_block_count.clear()
+        _source_block_reason.clear()
     with _online_lock:
         _online_checked_at = 0.0
         _online_probed = False
@@ -576,11 +589,37 @@ SOURCE_FAIL_COOLDOWN = 60.0
 _source_offline_until: dict[str, float] = {}
 _source_fail_lock = threading.Lock()
 
+# Providers answer 403/429 when a client asks too fast, or when an address is
+# temporarily blocked. Treat that as a cool-down rather than a permanent
+# failure so a long pack can pause and resume instead of being thrown away.
+SOURCE_BLOCK_DELAY = 90.0
+SOURCE_BLOCK_MAX = 15 * 60.0
+_source_blocked_until: dict[str, float] = {}
+_source_block_count: dict[str, int] = {}
+_source_block_reason: dict[str, str] = {}
+_source_block_lock = threading.Lock()
+
 
 def _source_in_cooldown(source: str) -> bool:
+    now = time.monotonic()
     with _source_fail_lock:
-        until = _source_offline_until.get(source, 0.0)
-        return time.monotonic() < until
+        if now < _source_offline_until.get(source, 0.0):
+            return True
+    with _source_block_lock:
+        return now < _source_blocked_until.get(source, 0.0)
+
+
+def _source_cooldown_reason(source: str) -> str | None:
+    now = time.monotonic()
+    with _source_block_lock:
+        until = _source_blocked_until.get(source, 0.0)
+        if now < until:
+            detail = _source_block_reason.get(source) or "provider is rate-limiting requests"
+            return f"{detail}; retrying in {max(1, int(until - now))}s"
+    with _source_fail_lock:
+        if now < _source_offline_until.get(source, 0.0):
+            return "source is unreachable — waiting for the connection"
+    return None
 
 
 def _mark_source_failure(source: str, exc: Exception) -> None:
@@ -597,6 +636,58 @@ def _mark_source_failure(source: str, exc: Exception) -> None:
 def _clear_source_failure(source: str) -> None:
     with _source_fail_lock:
         _source_offline_until.pop(source, None)
+
+
+def _mark_source_blocked(source: str, retry_after: float | None = None,
+                         detail: str = "") -> float:
+    now = time.monotonic()
+    with _source_block_lock:
+        count = int(_source_block_count.get(source, 0)) + 1
+        if retry_after is not None:
+            delay = float(retry_after)
+        else:
+            delay = SOURCE_BLOCK_DELAY * (2 ** (count - 1))
+        delay = max(10.0, min(SOURCE_BLOCK_MAX, delay))
+        _source_blocked_until[source] = now + delay
+        _source_block_count[source] = count
+        label = TILE_SOURCES.get(source, {}).get("name", source)
+        _source_block_reason[source] = (
+            f"{label} temporarily blocked" + (f" ({detail})" if detail else "")
+        )
+    print(f"Tile source {source} blocked; pausing requests for {int(delay)}s"
+          + (f": {detail}" if detail else ""))
+    return delay
+
+
+def _clear_source_block(source: str) -> None:
+    with _source_block_lock:
+        _source_blocked_until.pop(source, None)
+        _source_block_count.pop(source, None)
+        _source_block_reason.pop(source, None)
+
+
+def _retry_after(resp) -> float | None:
+    raw = str(resp.headers.get("Retry-After") or "").strip()
+    if not raw:
+        return None
+    try:
+        return max(5.0, min(SOURCE_BLOCK_MAX, float(raw)))
+    except ValueError:
+        return None
+
+
+def _request_headers(source: str) -> dict[str, str]:
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "image/avif,image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8",
+    }
+    if source.startswith("esri") or "arcgisonline.com" in TILE_SOURCES.get(source, {}).get("url_template", ""):
+        # Esri's public basemap endpoints are friendlier to browser-shaped
+        # requests; this also keeps a generic CDN policy from treating the
+        # field console as an anonymous scraper.
+        headers["Referer"] = "https://www.arcgis.com/"
+        headers["Accept-Language"] = "en-US,en;q=0.9"
+    return headers
 
 
 def _throttle() -> None:
@@ -616,11 +707,27 @@ _bulk_tls = threading.local()
 _bulk_last: dict[str, float] = {}
 _bulk_locks: dict[str, threading.Lock] = {}
 _bulk_locks_guard = threading.Lock()
+_bulk_host_last: dict[str, float] = {}
+_bulk_host_locks: dict[str, threading.Lock] = {}
+_bulk_host_guard = threading.Lock()
 
 
 def _bulk_source_lock(source: str) -> threading.Lock:
     with _bulk_locks_guard:
         return _bulk_locks.setdefault(source, threading.Lock())
+
+
+def _bulk_host(source: str) -> str:
+    template = TILE_SOURCES.get(source, {}).get("url_template", "")
+    try:
+        return template.split("/")[2].lower()
+    except IndexError:
+        return ""
+
+
+def _bulk_host_lock(host: str) -> threading.Lock:
+    with _bulk_host_guard:
+        return _bulk_host_locks.setdefault(host, threading.Lock())
 
 
 def _bulk_throttle(source: str) -> None:
@@ -631,6 +738,17 @@ def _bulk_throttle(source: str) -> None:
         if wait > 0:
             time.sleep(wait)
         _bulk_last[source] = time.monotonic()
+    host = _bulk_host(source)
+    host_interval = BULK_HOST_INTERVALS.get(host)
+    if host_interval:
+        # Imagery and both label overlays can run at once; throttle them as a
+        # single client so the provider sees a steady, polite request rate.
+        with _bulk_host_lock(host):
+            now = time.monotonic()
+            wait = host_interval - (now - _bulk_host_last.get(host, 0.0))
+            if wait > 0:
+                time.sleep(wait)
+            _bulk_host_last[host] = time.monotonic()
 
 
 def _bulk_session() -> requests.Session:
@@ -648,6 +766,8 @@ def _fetch_for_job(z: int, x: int, y: int, source: str) -> Optional[bytes]:
     """Run fetch_tile inside a job worker with bulk throttling/session reuse."""
     _bulk_tls.source = source
     try:
+        if _source_in_cooldown(source):
+            raise TileBlocked(f"{source} is cooling down", source=source)
         return fetch_tile(z, x, y, source)
     finally:
         _bulk_tls.source = None
@@ -670,6 +790,12 @@ def _media_type(data: bytes, fallback: str) -> str:
 class TileBlocked(Exception):
     """The provider refused the request (policy block, quota, auth)."""
 
+    def __init__(self, message: str, source: str | None = None,
+                 retry_after: float | None = None):
+        super().__init__(message)
+        self.source = source
+        self.retry_after = retry_after
+
 
 class TileCacheUnavailable(Exception):
     """The tile cache could not be written (drive removed, read-only, full)."""
@@ -687,7 +813,7 @@ def fetch_tile(z: int, x: int, y: int, source: str = DEFAULT_SOURCE) -> Optional
     if z > src["max_zoom"]:
         return None
     if _source_in_cooldown(source):
-        return None
+        raise TileBlocked(f"{source} is cooling down", source=source)
     url = src["url_template"].format(z=z, x=x, y=y)
     if _CARTO_API_KEY and "cartocdn.com" in url:
         sep = "&" if "?" in url else "?"
@@ -703,7 +829,7 @@ def fetch_tile(z: int, x: int, y: int, source: str = DEFAULT_SOURCE) -> Optional
             getter = _bulk_session().get if bulk_source else requests.get
             resp = getter(
                 url,
-                headers={"User-Agent": USER_AGENT, "Accept": "image/png,image/jpeg,image/*"},
+                headers=_request_headers(source),
                 timeout=(REQUEST_CONNECT_TIMEOUT,
                          BULK_REQUEST_TIMEOUT if bulk_source else REQUEST_TIMEOUT),
             )
@@ -721,9 +847,14 @@ def fetch_tile(z: int, x: int, y: int, source: str = DEFAULT_SOURCE) -> Optional
     _clear_source_failure(source)
 
     if resp.status_code in (401, 403, 418, 429):
-        raise TileBlocked(f"HTTP {resp.status_code} from {source}")
+        delay = _mark_source_blocked(source, _retry_after(resp),
+                                     f"HTTP {resp.status_code}")
+        raise TileBlocked(f"HTTP {resp.status_code} from {source}",
+                          source=source, retry_after=delay)
     if resp.headers.get("x-blocked"):
-        raise TileBlocked(f"{source}: {resp.headers.get('x-blocked')}")
+        delay = _mark_source_blocked(source, None, resp.headers.get("x-blocked"))
+        raise TileBlocked(f"{source}: {resp.headers.get('x-blocked')}",
+                          source=source, retry_after=delay)
     if resp.status_code != 200:
         return None
 
@@ -735,9 +866,13 @@ def fetch_tile(z: int, x: int, y: int, source: str = DEFAULT_SOURCE) -> Optional
     if not ctype.startswith("image/"):
         return None
     if hashlib.md5(data).hexdigest() in _ERROR_HASHES:
-        raise TileBlocked(f"{source} returned a policy error tile")
+        delay = _mark_source_blocked(source, None, "policy error tile")
+        raise TileBlocked(f"{source} returned a policy error tile",
+                          source=source, retry_after=delay)
     if any(m in data[:4096] for m in _BLOCK_MARKERS):
-        raise TileBlocked(f"{source} returned a text error tile")
+        delay = _mark_source_blocked(source, None, "policy error tile")
+        raise TileBlocked(f"{source} returned a text error tile",
+                          source=source, retry_after=delay)
 
     media = _media_type(data, "image/png")
     if media not in ("image/png", "image/jpeg", "image/webp"):
@@ -762,6 +897,7 @@ def fetch_tile(z: int, x: int, y: int, source: str = DEFAULT_SOURCE) -> Optional
     key = (source, int(z), int(x), int(y))
     _mem_put(key, data)
     _neg_drop(key)
+    _clear_source_block(source)
     return data
 
 
@@ -1504,8 +1640,12 @@ def _pause_hold(job: dict, source: str, stalled_since: float | None) -> bool:
         elif cache_kind:
             kind, reason = cache_kind, cache_reason
         elif _source_in_cooldown(source):
-            name = TILE_SOURCES.get(source, {}).get("name", source)
-            kind, reason = "source", f"{name} is unreachable — waiting for it to come back"
+            cooldown_reason = _source_cooldown_reason(source)
+            if cooldown_reason:
+                kind, reason = "source", cooldown_reason
+            else:
+                name = TILE_SOURCES.get(source, {}).get("name", source)
+                kind, reason = "source", f"{name} is unreachable — waiting for it to come back"
         if not kind:
             if job.get("paused"):
                 job["paused"] = False
@@ -1568,6 +1708,15 @@ def _run_job(job: dict) -> None:
             t["source"] = src
             tiles.append(t)
     job["total"] = len(tiles)
+    if len(tiles) > MAX_DOWNLOAD_TILES:
+        job["error"] = (f"This pack is {len(tiles):,} tiles, above the "
+                        f"{MAX_DOWNLOAD_TILES:,} tile limit. Create a smaller "
+                        "area or lower the max zoom.")
+        job["state"] = "error"
+        job["finished"] = time.time()
+        _job_log(job, job["error"], "error")
+        _persist_job(job, force=True)
+        return
     if start_at > len(tiles):
         start_at = 0
     job["completed"] = max(int(job.get("completed") or 0), start_at)
@@ -1615,6 +1764,7 @@ def _run_job(job: dict) -> None:
                 _persist_job(job)
                 continue
 
+            batch_start = batch[0][0]
             job["current"] = {"z": batch[0][1]["z"], "x": batch[0][1]["x"],
                               "y": batch[0][1]["y"]}
             futures = {
@@ -1629,7 +1779,9 @@ def _run_job(job: dict) -> None:
                 try:
                     data = future.result()
                 except TileBlocked as exc:
-                    blocked = exc
+                    if (blocked is None
+                            or (exc.retry_after or 0) >= (blocked.retry_after or 0)):
+                        blocked = exc
                     continue
                 except TileCacheUnavailable as exc:
                     cache_failed.append(idx)
@@ -1644,6 +1796,7 @@ def _run_job(job: dict) -> None:
                 if data:
                     job["downloaded"] += 1
                     job["bytes_added"] += len(data)
+                    job["blocked"] = None
                     failures = 0
                     stalled_since = None
                 else:
@@ -1671,10 +1824,16 @@ def _run_job(job: dict) -> None:
                 continue
 
             if blocked is not None:
+                source_blocked = blocked.source or (batch[0][2] if batch else job["source"])
+                detail = _source_cooldown_reason(source_blocked) or str(blocked)
                 job["blocked"] = str(blocked)
-                job["state"] = "blocked"
-                _job_log(job, f"Provider blocked the download: {blocked}", "error")
-                break
+                if stalled_since is None:
+                    stalled_since = time.monotonic()
+                _job_log(job, f"Provider temporarily blocked the download: {detail} "
+                              "— waiting before retrying.", "warn")
+                _persist_job(job, force=True)
+                i = batch_start
+                continue
 
             if job.get("cancel"):
                 job["state"] = "cancelled"

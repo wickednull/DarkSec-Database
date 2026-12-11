@@ -1986,7 +1986,9 @@ def test_map_cache_job_retry_and_dismiss_contract(client, monkeypatch):
     job = tilecache.start_download(39.0, -99.0, 40.0, -98.0, 10, 10, "esri_imagery")
     try:
         state = _wait_tile_job(job["id"])
-        assert state["state"] == "blocked"
+        # A single provider refusal is retried in place instead of throwing
+        # away the whole pack.
+        assert state["state"] == "done"
         listed = client.get("/api/map/cache/jobs").json()
         assert "active" in listed
         assert any(item["id"] == job["id"] for item in listed["jobs"])
@@ -1999,9 +2001,6 @@ def test_map_cache_job_retry_and_dismiss_contract(client, monkeypatch):
         assert retried.json()["attempts"] == 2
         state = _wait_tile_job(job["id"])
         assert state["state"] == "done"
-        # Parallel workers may have cached a few tiles before the first
-        # TileBlocked response stopped the batch. The retry must still cover
-        # every tile, so allow the first attempt's successes here.
         assert state["downloaded"] >= 40
 
         assert client.delete(f"/api/map/cache/job/{job['id']}").status_code == 200

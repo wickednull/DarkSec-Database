@@ -677,7 +677,7 @@ def test_download_job_can_be_paused_and_resumed(tmp_path, monkeypatch):
         tilecache.cancel_download(job["id"])
 
 
-def test_blocked_pack_stays_listed_and_can_be_retried(tmp_path, monkeypatch):
+def test_transient_provider_block_is_retried_in_place(tmp_path, monkeypatch):
     from darksec import config, tilecache
 
     monkeypatch.setattr(config, "MAP_TILE_DIR", tmp_path)
@@ -696,14 +696,10 @@ def test_blocked_pack_stays_listed_and_can_be_retried(tmp_path, monkeypatch):
     job = tilecache.start_download(39.0, -99.0, 40.0, -98.0, 10, 10, "esri_imagery")
     try:
         state = _wait_job(job["id"])
-        assert state["state"] == "blocked"
-        # The failure remains visible in the Downloads panel.
-        assert any(item["id"] == job["id"] for item in tilecache.list_jobs())
-
-        retried = tilecache.retry_download(job["id"])
-        assert retried["attempts"] == 2
-        state = _wait_job(job["id"])
+        # One provider refusal must not throw away a long pack; the same tile
+        # is retried after the block clears.
         assert state["state"] == "done"
+        assert attempts["n"] >= 2
         assert state["downloaded"] == 1
         assert state["failed"] == 0
         assert any(item["id"] == job["id"] for item in tilecache.list_jobs())
@@ -919,3 +915,26 @@ def test_cache_stats_reports_zoom_breakdown_and_overhead(tmp_path, monkeypatch):
     src = next(s for s in stats["sources"] if s["source"] == "esri_imagery")
     assert {z["z"] for z in src["zooms"]} == {5, 12}
     tilecache._invalidate_stats()
+
+
+def test_provider_403_marks_a_temporary_cooldown(monkeypatch):
+    from darksec import tilecache
+
+    class Response:
+        status_code = 403
+        headers = {}
+        content = b""
+
+    monkeypatch.setattr(tilecache.requests, "get", lambda *a, **k: Response())
+    tilecache._clear_source_block("esri_imagery")
+    try:
+        try:
+            tilecache.fetch_tile(5, 8, 12, "esri_imagery")
+            assert False, "403 should raise TileBlocked"
+        except tilecache.TileBlocked as exc:
+            assert exc.source == "esri_imagery"
+            assert exc.retry_after and exc.retry_after >= 10
+        assert tilecache._source_in_cooldown("esri_imagery")
+        assert "blocked" in (tilecache._source_cooldown_reason("esri_imagery") or "")
+    finally:
+        tilecache._clear_source_block("esri_imagery")

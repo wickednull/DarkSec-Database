@@ -972,7 +972,7 @@ export async function render(root, params = {}) {
         let job;
         try { job = await api.get(`/api/map/cache/job/${jobId}`); }
         catch { resolve(); return; }
-        if (job.state === "done" || job.state === "error" || job.state === "blocked") {
+        if (["done", "error", "blocked", "cancelled", "paused"].includes(job.state)) {
           if (job.downloaded) await refreshCache();
           resolve();
           return;
