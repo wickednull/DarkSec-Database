@@ -6477,7 +6477,14 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         require(thumbnail.startswith("data:image/"), "A map view thumbnail is required", 400)
         require(len(thumbnail) <= MAX_MAP_VIEW_THUMBNAIL, "Map view thumbnail is too large", 413)
         now = utcnow()
+        raw_overwrite = payload.get("overwrite")
+        overwrite = raw_overwrite is True or str(raw_overwrite).lower() in ("1", "true", "yes", "on")
         existing = d.one("SELECT id, created FROM map_views WHERE lower(name)=lower(?)", (name,))
+        if existing and not overwrite:
+            raise HTTPException(
+                status_code=409,
+                detail=f'A saved view named "{name}" already exists. Confirm overwrite to replace it.',
+            )
         if existing:
             view_id = int(existing["id"])
             d.execute(

@@ -194,23 +194,34 @@ export function mapViewsPanel({ getView, getThumbnail, onRestore } = {}) {
     });
   }
 
-  async function save() {
+  async function save(overwrite = false) {
     const view = getView?.();
     if (!view) { toast("The map is not ready to save a view", "error"); return; }
+    const name = nameInput.value.trim();
+    if (!name) { toast("Give this view a name first", "warn"); return; }
     const thumbnail = getThumbnail?.() || "";
     if (!thumbnail) { toast("Could not capture a map screenshot", "error"); return; }
     try {
       await api.post("/api/map/views", {
-        name: nameInput.value,
+        name,
         lat: view.lat, lon: view.lon, zoom: view.zoom,
         pitch: view.pitch || 0, bearing: view.bearing || 0,
-        renderer: view.renderer || "2d", thumbnail,
+        renderer: view.renderer || "2d", thumbnail, overwrite,
       });
       nameInput.value = "";
       offset = 0;
-      toast("Map view saved");
+      toast(overwrite ? "Map view updated" : "Map view saved");
       await load();
     } catch (err) {
+      if (!overwrite && err.status === 409 && /already exists/i.test(err.message || "")) {
+        const ok = await confirmDialog({
+          title: "Overwrite saved view?",
+          message: `A saved view named “${name}” already exists. Replace its camera and screenshot?`,
+          confirmText: "OVERWRITE", danger: true,
+        });
+        if (ok) await save(true);
+        return;
+      }
       toast(err.message || "Could not save map view", "error");
     }
   }
@@ -253,7 +264,7 @@ export function mapViewsPanel({ getView, getThumbnail, onRestore } = {}) {
     }
   }
 
-  const saveBtn = btn("SAVE VIEW", { size: "sm", icon: "plus", tone: "primary", onClick: save });
+  const saveBtn = btn("SAVE VIEW", { size: "sm", icon: "plus", tone: "primary", onClick: () => save() });
   nameInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); save(); }
   });
@@ -264,8 +275,8 @@ export function mapViewsPanel({ getView, getThumbnail, onRestore } = {}) {
     icon: "pin",
     body: h("div", { class: "col gap-8" },
       h("div", { class: "row gap-6 items-center" }, nameInput, saveBtn),
-      listBox,
       pager,
+      listBox,
       clearBox,
       h("div", { class: "tiny dim", text: "Views and screenshots are stored in the local database. Click a view to inspect it, or GO to restore its camera." })),
   });

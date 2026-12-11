@@ -1644,6 +1644,25 @@ def test_saved_map_views_crud_and_pagination(client):
             client.delete(f"/api/map/views/{view_id}")
 
 
+def test_saved_map_view_requires_overwrite(client):
+    name = _unique("view-dupe")
+    payload = _map_view_payload(name)
+    created = None
+    try:
+        first = client.post("/api/map/views", json=payload)
+        assert first.status_code == 200
+        created = first.json()["item"]["id"]
+        duplicate = client.post("/api/map/views", json=payload)
+        assert duplicate.status_code == 409
+        assert "already exists" in duplicate.json()["detail"]
+        overwrite = client.post("/api/map/views", json={**payload, "overwrite": True})
+        assert overwrite.status_code == 200
+        assert overwrite.json()["item"]["id"] == created
+    finally:
+        if created is not None:
+            client.delete(f"/api/map/views/{created}")
+
+
 def test_saved_map_views_clear_all(client):
     response = client.post("/api/map/views", json=_map_view_payload(_unique("clear-view")))
     assert response.status_code == 200

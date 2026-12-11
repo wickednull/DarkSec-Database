@@ -5,7 +5,7 @@ import { api, download } from "../api.js";
 import { store } from "../store.js";
 import { h, pageHead, btn, alertStrip, loading, fmt, toast, panel, checkbox, select, field, input, badge, iconBtn, icon, modal } from "../components.js";
 import { positionConfidence, opsecActive, readTextFile, fullscreenToggle } from "./shared.js?v=opsec-2";
-import { mapViewsPanel, mapViewHash, mapViewThumbnail } from "./map-views.js?v=2";
+import { mapViewsPanel, mapViewHash, mapViewThumbnail } from "./map-views.js?v=3";
 import * as U from "../units.js";
 
 let maplibrePromise = null;

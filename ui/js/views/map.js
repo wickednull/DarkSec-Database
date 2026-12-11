@@ -11,7 +11,7 @@ import {
 import * as U from "../units.js";
 import { openRecordForm, deleteRecord } from "../records.js";
 import { downloadText, readTextFile, positionConfidence, opsecActive, fullscreenToggle } from "./shared.js?v=opsec-2";
-import { mapViewsPanel, mapViewHash, mapViewThumbnail } from "./map-views.js?v=2";
+import { mapViewsPanel, mapViewHash, mapViewThumbnail } from "./map-views.js?v=3";
 
 const R = 6371008.8;
 const TILE = 256;
