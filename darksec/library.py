@@ -411,7 +411,7 @@ def _category(path: Path, root: Path) -> str:
 # listened. Only subdirectories are pruned, so a library root that is itself
 # named "cache" or "tiles" still works.
 SCAN_SKIP_DIRS = {
-    "tiles", "tilecache", "cache", ".cache",
+    "tiles", "tilecache", "cache", ".cache", "isos",
     ".git", ".hg", ".svn", "node_modules", "__pycache__",
     ".venv", "venv", "build", "dist", "fielddata", "recordings",
 }

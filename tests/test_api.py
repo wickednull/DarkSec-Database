@@ -577,28 +577,36 @@ def test_library_add_path_and_prune_missing(client, tmp_path):
 
 
 def test_isos_folder_removed_from_library(tmp_path):
-    from darksec import config
+    from darksec import config, library
     from darksec.db import Database
 
     assert not any(path.name == "isos" and path.parent == config.RESOURCE_ROOT
                    for path in config.LIBRARY_ROOTS)
+    assert "isos" in library.SCAN_SKIP_DIRS
 
     db_path = tmp_path / "isos-migration.db"
     db = Database(str(db_path))
-    iso_doc = config.RESOURCE_ROOT / "isos" / "old-link.txt"
-    doc_id = db.insert("library_docs", {
-        "path": str(iso_doc), "name": "old-link.txt", "category": "ISOS",
-        "rel_path": "isos/old-link.txt", "size": 12, "mtime": 1,
-        "text": "obsolete", "chars": 8,
-    })
-    db.fts_upsert(doc_id, "old-link.txt", "isos/old-link.txt", "ISOS", "obsolete")
-    db.execute("DELETE FROM meta WHERE key='library_drop_isos_v1'")
+    iso_paths = [
+        config.RESOURCE_ROOT / "isos" / "old-link.txt",
+        config.DOC_BUNDLE_DIR / "isos" / "bundle-link.txt",
+    ]
+    doc_ids = []
+    for path in iso_paths:
+        doc_id = db.insert("library_docs", {
+            "path": str(path), "name": path.name, "category": "ISOS",
+            "rel_path": str(path), "size": 12, "mtime": 1,
+            "text": "obsolete", "chars": 8,
+        })
+        db.fts_upsert(doc_id, path.name, str(path), "ISOS", "obsolete")
+        doc_ids.append(doc_id)
+    db.execute("DELETE FROM meta WHERE key='library_drop_isos_v2'")
     db.close()
 
     reopened = Database(str(db_path))
     try:
-        assert reopened.one("SELECT 1 FROM library_docs WHERE id=?", (doc_id,)) is None
-        assert reopened.one("SELECT 1 FROM library_fts WHERE rowid=?", (doc_id,)) is None
+        for doc_id in doc_ids:
+            assert reopened.one("SELECT 1 FROM library_docs WHERE id=?", (doc_id,)) is None
+            assert reopened.one("SELECT 1 FROM library_fts WHERE rowid=?", (doc_id,)) is None
     finally:
         reopened.close()
 
