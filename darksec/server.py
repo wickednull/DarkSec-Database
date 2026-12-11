@@ -50,7 +50,7 @@ from .brief import build_brief, to_markdown
 from .calc_catalog import CALC_CATALOG, CALC_FUNCS
 from .db import Database, utcnow
 from .security import Vault
-from .status import hardware, system_info, readiness
+from .status import hardware, system_info, local_weather_snapshot, readiness
 from .trips import parse_utc as _parse_utc, trip_items
 
 try:
@@ -3436,13 +3436,19 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         low = [dict(x) for x in d.query(
             "SELECT * FROM inventory WHERE min_qty > 0 AND qty <= min_qty ORDER BY (qty-min_qty) LIMIT 8")]
         try:
+            weather = local_weather_snapshot(d)
+        except Exception:
+            weather = None
+        inventory = [dict(x) for x in d.query("SELECT * FROM inventory ORDER BY name LIMIT 80")]
+        try:
             coords = geo.format_coord(lat, lon)
         except Exception:
             coords = None
         return {
             "readiness": r, "tasks": tasks, "logs": logs,
-            "incidents": incidents, "low_stock": low, "feeds": feed_summary,
-            "sitrep": sit,
+            "incidents": incidents, "low_stock": low, "inventory": inventory,
+            "feeds": feed_summary, "weather": weather,
+            "sitrep": sit, "threat": local_threat,
             "trips": trip_items(d),
             "almanac": almanac, "coords": coords, "library": library.stats(d),
             "db_schema": d.schema_status(),

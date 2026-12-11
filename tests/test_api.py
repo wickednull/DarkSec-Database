@@ -69,9 +69,51 @@ def test_health_and_status(client):
 
 def test_dashboard_shape(client):
     data = client.get("/api/dashboard").json()
-    for key in ("readiness", "almanac", "feeds", "tasks", "sitrep"):
+    for key in ("readiness", "almanac", "feeds", "tasks", "sitrep", "weather", "inventory", "threat"):
         assert key in data
     assert 0 <= data["readiness"]["score"] <= 100
+
+
+def test_status_survives_inventory_rows(client):
+    """readiness() iterates inventory; sqlite3.Row is not a dict."""
+    item = client.post("/api/records/inventory", json={
+        "name": _unique("row-test"), "qty": 1, "min_qty": 0,
+        "expires": "2030-01-01",
+    }).json()["item"]
+    try:
+        assert client.get("/api/status").status_code == 200
+        dash = client.get("/api/dashboard").json()
+        assert any(row["id"] == item["id"] for row in dash["inventory"])
+    finally:
+        client.delete(f"/api/records/inventory/{item['id']}")
+
+
+def test_nearby_events_skip_weather_and_traffic(tmp_path):
+    """The local picture is incidents, not forecasts, aircraft or catalogues."""
+    import json
+    from datetime import datetime, timezone
+
+    from darksec import sitrep
+    from darksec.db import Database
+
+    db = Database(str(tmp_path / "sitrep.db"))
+    now = datetime.now(timezone.utc).isoformat()
+
+    def put(feed_id, items):
+        db.execute("UPDATE feeds SET payload=?, status='OK', fetched_at=? WHERE id=?",
+                   (json.dumps({"items": items}), now, feed_id))
+
+    put("open_meteo_weather", [{"title": "Forecast", "lat": 39.7, "lon": -104.99, "time": now}])
+    put("opensky_states", [{"title": "AAL123", "severity": "INFO", "lat": 39.71, "lon": -104.98, "time": now}])
+    put("usgs_quakes", [{"title": "M 4.1 quake", "severity": "ALERT", "lat": 39.75, "lon": -105.0, "time": now}])
+    put("nws_alerts", [{"title": "Thunderstorm warning", "severity": "SEVERE", "lat": 39.9, "lon": -104.6, "time": now}])
+
+    titles = [e["title"] for e in sitrep.events_near(db, 39.7392, -104.9903, radius_km=500)]
+    assert "M 4.1 quake" in titles
+    assert "Thunderstorm warning" in titles
+    assert "Forecast" not in titles
+    assert "AAL123" not in titles
+    db.close()
 
 
 def test_readiness_weights_sum_to_100(client):

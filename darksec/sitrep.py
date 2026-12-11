@@ -43,9 +43,16 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 def events_near(db: Database, lat: float, lon: float,
                 radius_km: float = 500.0, limit: int = 25) -> list[dict]:
     """Return cached events with coordinates, within radius_km of (lat, lon),
-    sorted by distance ascending, then severity descending."""
+    sorted by distance ascending, then severity descending.
+
+    Traffic, weather and catalog feeds carry coordinates but are not events;
+    including them drowns the local picture in aircraft and forecasts.
+    """
+    skip_kinds = {"weather", "air_quality", "opensky", "celestrak", "maritime", "cables", "cctv"}
     out = []
     for f in feedstore.list_feeds(db):
+        if f.get("kind") in skip_kinds:
+            continue
         for it in f.get("items") or []:
             if it.get("lat") is None or it.get("lon") is None:
                 continue
@@ -506,6 +513,7 @@ def situational_brief(db: Database, lat: float, lon: float,
         "threat_score": int(threat_score) if threat_score is not None else None,
         "threat_band": (threat or {}).get("band"),
         "top_events": top_events,
+        "nearby_events": nearby[:10],
         "actions": actions[:10],
         "supply_viability": supply_viability,
         "updated": utcnow(),

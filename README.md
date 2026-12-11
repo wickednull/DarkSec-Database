@@ -17,7 +17,7 @@ The document library you already have stays where it is. NIGHTWATCH indexes PDFs
 
 ## Screenshots
 
-These were captured from a demo profile at 1600×1000 with sample data. No real operator position or vault contents are shown.
+These were captured from a demo profile at 1600 px wide (the dashboard shots are 1600×1450 to show the full command board). No real operator position or vault contents are shown.
 
 | World map | Focused map |
 | --- | --- |
@@ -53,7 +53,7 @@ The sun/moon button in the top bar flips between your saved dark and light theme
 
 NIGHTWATCH is a lot of small, useful tools in one place. The goal isn't to be flashy — it's to have the stuff you actually need when you're offline, tired, or working with limited gear.
 
-- **SITREP dashboard** — A quick read on readiness, almanac, feeds, tasks, incidents, recent logs, low stock, and system state. The readiness score is intentionally transparent: threats weigh 40%, sustainment 30%, intel coverage 15%, and position quality 15%. Critical cached headlines count as threat context, not an intel-coverage failure.
+- **SITREP dashboard** — The command picture in one place: a bottom-line stance built from cached intel, a readiness gauge with per-category scoring, six live KPI cards (readiness, local threat, tasks, incidents, sustainment, position), prioritized actions with urgency, a live "on the clock" board (sunset/sunrise, trip check-ins, task due dates, expiries, GPS freshness), nearby cached events with distances and map links, local weather and a three-day model forecast. Operations adds trips/check-ins, tasks, incidents, the log and sustainment; System adds the readiness scorecard, almanac, feed health, library, data/security and the external DEFCON picture. Tabs are in the URL, the 60-second refresh can be paused while reading, and counts show what changed since your last visit. Readiness stays transparent: threats weigh 40%, sustainment 30%, intel coverage 15%, and position quality 15%. Critical cached headlines count as threat context, not an intel-coverage failure.
 - **Document library** — Metadata + full-text search (SQLite FTS5) over your existing PDF/EPUB/etc. collection, with a bundled PDF.js reader. Scanned image-only PDFs can be OCR'd on demand when `tesseract-ocr` and poppler are installed.
 - **Global search** — Hit the top-bar magnifier or `/` to search operator records, document text, manual guides, reference cards, and radio frequencies in one place. `Ctrl+K` still opens the command palette; press `?` anywhere outside a text field for the full shortcut list.
 - **Field manual** — 16 local Markdown guides, 40 quick-reference cards, and 13 equipment/event checklists.

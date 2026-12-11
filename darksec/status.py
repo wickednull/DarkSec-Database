@@ -226,7 +226,8 @@ def readiness(db: Database, include_defcon: bool = True) -> dict:
 
     low_stock = [dict(r) for r in db.query("SELECT * FROM inventory WHERE min_qty > 0 AND qty <= min_qty ORDER BY (qty-min_qty) LIMIT 20")]
     expiring: list[dict] = []
-    for it in db.query("SELECT * FROM inventory ORDER BY name LIMIT 24"):
+    for row in db.query("SELECT * FROM inventory ORDER BY name LIMIT 24"):
+        it = dict(row)
         exp = it.get("expires")
         if not exp:
             continue
