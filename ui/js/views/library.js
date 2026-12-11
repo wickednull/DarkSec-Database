@@ -2,7 +2,7 @@
 import { api } from "../api.js";
 import {
   h, panel, pageHead, btn, input, select, loading, emptyState, toast, fmt, badge, field,
-  modal, confirmDialog,
+  modal, confirmDialog, icon, iconBtn,
 } from "../components.js";
 import { errorBox, progressBar, downloadText } from "./shared.js?v=opsec-1";
 
@@ -42,12 +42,12 @@ export async function render(root, params) {
   root.replaceChildren();
 
   let disposed = false;
-  const state = { q: params.q || "", category: params.category || "", items: [], searching: false };
+  const state = { q: params.q || "", category: params.category || "", items: [], searching: false, page: 1, pageSize: 25 };
   const searchOut = h("div", { class: "col" });
   const resultMeta = h("span", { class: "panel-head sub" });
 
   const searchInput = input({
-    type: "search", placeholder: "Search titles and full text…", value: state.q,
+    type: "search", placeholder: "Search titles, filenames and full text…", value: state.q,
     autocomplete: "off", spellcheck: false,
   });
   const categorySelect = select(
@@ -56,23 +56,27 @@ export async function render(root, params) {
     state.category,
   );
 
-  const searchForm = h("div", { class: "row wrap gap-6" },
-    h("div", { class: "search-box grow", style: { minWidth: "220px" } },
-      searchInput),
-    field("", categorySelect),
+  const searchForm = h("div", { class: "library-search" },
+    h("div", { class: "search-box" }, icon("search"), searchInput),
+    h("div", { class: "library-filter" }, categorySelect),
     btn("SEARCH", { icon: "search", tone: "primary", onClick: () => runSearch() }),
   );
 
   async function runSearch() {
     state.q = searchInput.value.trim();
     state.category = categorySelect.value;
+    state.page = 1;
     state.searching = true;
     resultMeta.textContent = "SEARCHING…";
     searchOut.replaceChildren(loading("SEARCHING LIBRARY"));
     try {
-      const res = await api.get(`/api/library/search?q=${encodeURIComponent(state.q)}&category=${encodeURIComponent(state.category)}&limit=1000`);
+      const res = await api.get(`/api/library/search?q=${encodeURIComponent(state.q)}&category=${encodeURIComponent(state.category)}&limit=2000`);
       if (disposed) return;
       state.items = res.items || [];
+      if (!state.q) {
+        state.items.sort((a, b) => String(a.name || "").localeCompare(
+          String(b.name || ""), undefined, { numeric: true, sensitivity: "base" }));
+      }
       renderResults();
     } catch (err) {
       if (!disposed) searchOut.replaceChildren(errorBox(err));
@@ -81,10 +85,29 @@ export async function render(root, params) {
     }
   }
 
+  function gotoPage(page) {
+    state.page = page;
+    renderResults();
+    searchPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
   function renderResults() {
     searchOut.replaceChildren();
     const items = state.items;
-    resultMeta.textContent = `${items.length} DOCUMENT${items.length === 1 ? "" : "S"}${state.q ? ` // “${state.q}”` : ""}`;
+    const pages = Math.max(1, Math.ceil(items.length / state.pageSize));
+    state.page = Math.min(Math.max(1, state.page), pages);
+    const start = (state.page - 1) * state.pageSize;
+    const visible = items.slice(start, start + state.pageSize);
+    const known = state.q ? items.length
+      : state.category
+        ? ((stats.categories || []).find((c) => c.category === state.category)?.count ?? items.length)
+        : (stats.documents || items.length);
+    const capped = items.length >= 2000;
+    resultMeta.textContent = state.q
+      ? `${fmt.num(items.length, 0)}${capped ? "+" : ""} MATCH${items.length === 1 ? "" : "ES"} // “${state.q}”`
+      : state.category
+        ? `${fmt.num(known, 0)} IN ${state.category}`
+        : `${fmt.num(known, 0)} DOCUMENT${known === 1 ? "" : "S"}`;
     if (!items.length) {
       searchOut.appendChild(emptyState(
         state.q ? "No matching documents" : "Library index is empty",
@@ -92,30 +115,41 @@ export async function render(root, params) {
         "library"));
       return;
     }
-    const list = h("div", { class: "list" });
-    for (const item of items) {
-      const row = h("div", { class: "list-item" });
-      const main = h("div", { class: "li-main" });
-      const title = h("a", { href: `#/library?doc=${item.id}`, class: "li-title", text: item.name, title: "Open document" });
-      main.appendChild(title);
-      const meta = [
-        item.category || "UNFILED",
-        sizeLabel(item.size),
-        item.chars ? `${fmt.num(item.chars, 0)} chars indexed` : "metadata only",
-        item.text_ts ? `text ${fmt.ago(item.text_ts)}` : "",
-      ].filter(Boolean).join(" · ");
-      main.appendChild(h("div", { class: "li-sub", text: meta }));
+    const list = h("div", { class: "doc-list" });
+    for (const item of visible) {
+      const row = h("div", { class: "doc-row" });
+      row.appendChild(h("span", { class: "doc-icon" }, icon(docIcon(item.name))));
+      const main = h("div", { class: "doc-main" });
+      main.appendChild(h("a", {
+        href: `#/library?doc=${item.id}`, class: "doc-title", text: item.name || "Document",
+        title: `Open ${item.name || "document"}`,
+      }));
+      const meta = h("div", { class: "doc-meta" },
+        badge(item.category || "UNFILED", "muted"),
+        h("span", { text: sizeLabel(item.size) }),
+        h("span", { text: item.chars ? `${fmt.num(item.chars, 0)} chars indexed` : "metadata only" }),
+        item.text_ts ? h("span", { text: `text ${fmt.ago(item.text_ts)}` }) : null);
+      main.appendChild(meta);
       if (item.snippet) {
-        const snippet = h("div", { class: "small muted mt-6 wrap-any" });
+        const snippet = h("div", { class: "doc-snippet" });
         const text = String(item.snippet).replace(/\[\[\[/g, "⟦").replace(/\]\]\]/g, "⟧").replace(/\s+/g, " ");
         snippet.textContent = text.slice(0, 340);
         main.appendChild(snippet);
       }
       row.appendChild(main);
-      row.appendChild(btn("OPEN", { size: "sm", onClick: () => { location.hash = `#/library?doc=${item.id}`; } }));
+      row.appendChild(btn("OPEN", { size: "sm", tone: "ghost", onClick: () => { location.hash = `#/library?doc=${item.id}`; } }));
       list.appendChild(row);
     }
     searchOut.appendChild(list);
+    if (items.length > state.pageSize) {
+      const pager = h("div", { class: "doc-pager" },
+        h("span", { class: "tiny muted",
+          text: `${fmt.num(start + 1, 0)}–${fmt.num(start + visible.length, 0)} of ${fmt.num(items.length, 0)}${capped ? "+" : ""} · page ${state.page} / ${pages}` }),
+        h("div", { class: "row gap-6" },
+          btn("PREV", { size: "sm", tone: "ghost", disabled: state.page <= 1, onClick: () => gotoPage(state.page - 1) }),
+          btn("NEXT", { size: "sm", tone: "ghost", disabled: state.page >= pages, onClick: () => gotoPage(state.page + 1) })));
+      searchOut.appendChild(pager);
+    }
   }
 
   let timer;
@@ -133,13 +167,12 @@ export async function render(root, params) {
     desc: "Local PDF, EPUB and text archive. Full-text extraction runs on this machine; nothing is uploaded.",
     actions: [
       btn("RELOAD", { icon: "refresh", onClick: () => render(root, params) }),
-      btn("METADATA INDEX", { icon: "database", onClick: () => startIndex(false) }),
-      btn("DEEP INDEX", { icon: "search", tone: "primary", onClick: () => startIndex(true) }),
+      btn("ADD FILES", { icon: "upload", tone: "primary", onClick: () => chooseFiles() }),
     ],
   }));
 
   /* ---------------------------------------------------------------- stats */
-  const statsRow = h("div", { class: "grid grid-4" });
+  const statsRow = h("div", { class: "grid grid-4 library-stats" });
   const job = stats.job || {};
   statsRow.append(
     statBox("Documents", fmt.num(stats.documents || 0, 0), `${stats.categories?.length || 0} categories`),
@@ -149,14 +182,18 @@ export async function render(root, params) {
   );
   root.appendChild(statsRow);
 
+  const layout = h("div", { class: "library-layout" });
+  const mainCol = h("div", { class: "library-main" });
+  const sideCol = h("div", { class: "library-side" });
+  layout.append(mainCol, sideCol);
+  root.appendChild(layout);
+
   /* ------------------------------------------------------- library sources */
   const sourcesPanel = panel({
     title: "Library sources", icon: "library",
-    sub: "ORIGINAL ARCHIVE + YOUR OWN FOLDERS AND FILES",
-    tools: [btn("REFRESH", { size: "sm", icon: "refresh", onClick: () => render(root, params) })],
+    tools: [iconBtn("refresh", "Refresh sources", () => render(root, params))],
     body: h("div", { class: "col gap-10" }),
   });
-  root.appendChild(sourcesPanel);
   const sourcesBody = sourcesPanel.querySelector(".panel-body");
   let locations = [];
   let uploadRoot = "";
@@ -171,14 +208,24 @@ export async function render(root, params) {
   });
   const uploadStatus = h("div", { class: "library-upload-status" });
   const addZone = h("div", { class: "library-add" },
-    h("div", { class: "row wrap gap-8 items-end" },
-      h("div", { class: "library-collection-field" }, field("COLLECTION", collectionInput,
-        "Group files under this folder.")),
+    h("div", { class: "drop-head" },
+      h("span", { class: "drop-glyph" }, icon("upload")),
+      h("div", { class: "grow" },
+        h("div", { class: "strong", text: "Drop documents here" }),
+        h("div", { class: "tiny muted", text: "PDF · EPUB · DjVu · CBZ · TXT · Markdown" }))),
+    h("div", { class: "library-collection-field" }, field("COLLECTION", collectionInput,
+      "Saved under My Library / this folder.")),
+    h("div", { class: "drop-actions" },
       btn("ADD FILES", { icon: "upload", tone: "primary", onClick: () => chooseFiles() }),
       btn("ADD FOLDER OR FILE", { icon: "plus", tone: "ghost", onClick: () => openAddPath() })),
-    h("div", { class: "tiny muted",
-      text: "Drag files here or use ADD FILES. Uploads are copied into the managed library; folders are indexed where they already live. The original NIGHTWATCH library is never moved or modified." }),
+    h("div", { class: "tiny muted drop-note",
+      text: "Uploads are copied here. Folders are indexed in place; the original archive is never modified." }),
     uploadStatus);
+  const addPanel = panel({
+    title: "Add to library", icon: "upload",
+    sub: "FILES OR A FOLDER",
+    body: addZone,
+  });
 
   for (const evt of ["dragenter", "dragover"]) {
     addZone.addEventListener(evt, (e) => { e.preventDefault(); addZone.classList.add("drop"); });
@@ -193,12 +240,12 @@ export async function render(root, params) {
     if (files.length) uploadFiles(files);
   });
 
-  const sourceKinds = {
-    original: ["ORIGINAL", "muted"],
-    env: ["ENV", "cyan"],
-    custom: ["CUSTOM", "green"],
-    upload: ["MY FILES", "green"],
-    bundle: ["BUNDLE", "muted"],
+  const sourceGlyphs = {
+    original: "library",
+    env: "library",
+    custom: "book",
+    upload: "upload",
+    bundle: "download",
   };
 
   function collectionLabel() {
@@ -214,21 +261,24 @@ export async function render(root, params) {
       uploadRoot = res.upload_root || "";
       renderSources();
     } catch (err) {
-      sourcesBody.replaceChildren(errorBox(err), addZone);
+      sourcesBody.replaceChildren(errorBox(err));
     }
   }
 
   function sourceRow(loc) {
-    const [label, tone] = sourceKinds[loc.kind] || ["LIBRARY", "muted"];
-    const row = h("div", { class: `list-item ${loc.exists ? "" : "warn"}`.trim() });
-    row.appendChild(badge(label, tone));
-    const main = h("div", { class: "li-main" });
-    main.appendChild(h("div", { class: "li-title truncate", title: loc.path, text: loc.label || loc.path }));
-    main.appendChild(h("div", { class: "li-sub truncate", title: loc.path,
-      text: `${fmt.num(loc.documents || 0, 0)} indexed · ${loc.path}${loc.exists ? "" : " · MISSING"}` }));
+    const row = h("div", { class: `source-row ${loc.exists ? "" : "missing"}`.trim() });
+    row.appendChild(h("span", { class: `source-glyph ${loc.kind}` }, icon(sourceGlyphs[loc.kind] || "library")));
+    const main = h("div", { class: "source-main" });
+    const name = h("div", { class: "source-name" },
+      h("span", { class: "truncate", text: loc.label || loc.path }),
+      loc.exists ? null : badge("MISSING", "amber"));
+    main.appendChild(name);
+    main.appendChild(h("div", { class: "source-path", title: loc.path, text: loc.path }));
     row.appendChild(main);
+    row.appendChild(h("span", { class: "source-count", title: `${fmt.num(loc.documents || 0, 0)} indexed`,
+      text: fmt.num(loc.documents || 0, 0) }));
     if (loc.removable) {
-      row.appendChild(btn("REMOVE", { size: "sm", tone: "ghost", onClick: () => removeLocation(loc) }));
+      row.appendChild(iconBtn("trash", "Remove from index (files stay on disk)", () => removeLocation(loc), "danger"));
     }
     return row;
   }
@@ -236,19 +286,24 @@ export async function render(root, params) {
   function renderSources() {
     const mine = locations.filter((loc) => loc.kind !== "original" && loc.kind !== "bundle");
     const builtins = locations.filter((loc) => loc.kind === "original" || loc.kind === "bundle");
-    const list = h("div", { class: "list" });
+    const list = h("div", { class: "source-list" });
     for (const loc of mine) list.appendChild(sourceRow(loc));
     if (builtins.length) {
       const total = builtins.reduce((sum, loc) => sum + (loc.documents || 0), 0);
       const details = h("details", { class: "library-originals" },
-        h("summary", {},
-          h("span", { text: `Built-in library · ${builtins.length} folder(s) · ${fmt.num(total, 0)} indexed · read-only` })));
-      const inner = h("div", { class: "list mt-8" });
+        h("summary", { class: "source-summary" },
+          h("span", { class: "source-glyph original" }, icon("shield")),
+          h("span", { class: "source-main" },
+            h("div", { class: "source-name", text: "Built-in library" }),
+            h("div", { class: "source-path", text: `${builtins.length} folders · ${fmt.num(total, 0)} indexed · read-only` })),
+          h("span", { class: "source-count", text: fmt.num(total, 0) }),
+          h("span", { class: "source-chevron" }, icon("chevron"))));
+      const inner = h("div", { class: "source-sublist" });
       for (const loc of builtins) inner.appendChild(sourceRow(loc));
       details.appendChild(inner);
       list.appendChild(details);
     }
-    sourcesBody.replaceChildren(list, addZone);
+    sourcesBody.replaceChildren(list);
   }
 
   async function removeLocation(loc) {
@@ -438,30 +493,32 @@ export async function render(root, params) {
 
   await loadSources();
 
-  /* -------------------------------------------------------------- indexing */
-  const jobBox = h("div", { class: "col" });
+  /* -------------------------------------------------------------- indexer */
+  const jobBadge = badge(job.running ? "RUNNING" : "IDLE", job.running ? "green" : "");
+  const jobHead = h("div", { class: "index-head" },
+    jobBadge,
+    h("span", { class: "tiny muted", text: job.running ? "text extraction in progress" : "ready" }));
+  const jobBox = h("div", { class: "col gap-8" });
   const jobPanel = panel({
-    title: "Index control", icon: "database",
-    sub: "Deep indexing extracts text with pdftotext and can take a long time on a large archive.",
+    title: "Indexer", icon: "database",
+    sub: "LOCAL TEXT EXTRACTION",
     body: jobBox,
   });
-  root.appendChild(jobPanel);
 
   const bar = progressBar(job.running
     ? (job.done >= job.total ? 100 : Math.min(99, Math.floor((job.done / Math.max(1, job.total)) * 100)))
     : (stats.text_indexed ? 100 : 0));
-  const jobLine = h("div", { class: "small muted", text: job.running
-    ? `${job.message || "working"} · ${fmt.num(job.done, 0)} / ${fmt.num(job.total, 0)} · ${job.current || ""}`
-    : `${fmt.num(stats.documents || 0, 0)} documents catalogued. Metadata is fast; deep text extraction is not.` });
-  jobBox.append(bar, jobLine);
-  const indexActions = h("div", { class: "row wrap mt-10" });
-  indexActions.append(
-    btn("INDEX METADATA", { size: "sm", onClick: () => startIndex(false) }),
-    btn("INDEX FULL TEXT", { size: "sm", tone: "primary", onClick: () => startIndex(true) }),
-    btn("FORCE RE-EXTRACT", { size: "sm", tone: "amber", onClick: () => startIndex(true, true) }),
-    btn("CHECK MISSING FILES", { size: "sm", tone: "ghost", onClick: checkMissing }),
-  );
-  jobBox.appendChild(indexActions);
+  const jobLine = h("div", { class: "tiny muted", text: job.running
+    ? `${job.message || "working"} · ${fmt.num(job.done, 0)} / ${fmt.num(job.total, 0)}`
+    : `${fmt.num(stats.documents || 0, 0)} catalogued · ${fmt.num(stats.text_indexed || 0, 0)} with text` });
+  const indexActions = h("div", { class: "index-actions" },
+    btn("METADATA", { size: "sm", tone: "ghost", onClick: () => startIndex(false) }),
+    btn("FULL TEXT", { size: "sm", tone: "primary", onClick: () => startIndex(true) }),
+    btn("RE-EXTRACT", { size: "sm", tone: "amber", onClick: () => startIndex(true, true) }),
+    btn("CHECK MISSING", { size: "sm", tone: "ghost", onClick: checkMissing }));
+  jobBox.append(jobHead, bar, jobLine, indexActions,
+    h("div", { class: "tiny muted",
+      text: "Deep text extraction runs locally; large archives take time." }));
 
   async function startIndex(deep, force = false) {
     try {
@@ -483,6 +540,8 @@ export async function render(root, params) {
     const fill = h("span");
     fill.style.width = `${j.running ? pct : (j.finished ? 100 : 0)}%`;
     bar.appendChild(fill);
+    jobBadge.textContent = j.running ? "RUNNING" : "IDLE";
+    jobBadge.className = `badge ${j.running ? "green" : ""}`.trim();
     jobLine.textContent = j.running
       ? `${j.message || "working"} · ${fmt.num(j.done, 0)} / ${fmt.num(j.total, 0)} · ${j.current || ""} · ${j.errors || 0} errors`
       : `Indexer ${j.message || "idle"}${j.finished ? ` · finished ${fmt.ago(j.finished)}` : ""}`;
@@ -510,25 +569,13 @@ export async function render(root, params) {
   /* --------------------------------------------------------------- search */
   const searchPanel = panel({
     title: "Archive search", icon: "search",
-    sub: "FTS5 supports words and prefixes. Search finds filenames even before text extraction.",
+    sub: "TITLES · FILENAMES · FULL TEXT",
     tools: [resultMeta],
-    body: h("div", { class: "col" }, searchForm, searchOut),
+    body: h("div", { class: "col gap-10" }, searchForm, searchOut),
+    cls: "library-search-panel",
   });
-  root.appendChild(searchPanel);
-
-  /* ------------------------------------------------------------ categories */
-  if ((stats.categories || []).length) {
-    const catPanel = panel({ title: "Holdings by category", icon: "layers", body: h("div", { class: "row wrap gap-6" }) });
-    for (const cat of stats.categories) {
-      catPanel.querySelector(".panel-body").appendChild(
-        btn(`${cat.category} · ${cat.count}`, {
-          size: "sm", tone: "ghost",
-          onClick: () => { categorySelect.value = cat.category; state.q = ""; searchInput.value = ""; runSearch(); searchPanel.scrollIntoView({ behavior: "smooth" }); },
-        }),
-      );
-    }
-    root.appendChild(catPanel);
-  }
+  mainCol.appendChild(searchPanel);
+  sideCol.append(addPanel, sourcesPanel, jobPanel);
 
   await runSearch();
 

@@ -5883,7 +5883,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
 
     @app.get("/api/library/search")
     def library_search(request: Request, q: str = "", category: str = "",
-                       limit: int = Query(40, ge=1, le=1000)):
+                       limit: int = Query(40, ge=1, le=2000)):
         d = db(request)
         items = library.search(d, q, category or None, limit)
         return {"items": items, "query": q, "count": len(items)}
