@@ -3,7 +3,7 @@
    offline without touching the original map. */
 import { api } from "../api.js";
 import {
-  h, panel, btn, iconBtn, input, badge, toast, modal, emptyState, loading,
+  h, panel, btn, iconBtn, input, field, badge, toast, modal, emptyState, loading,
   confirmDialog, fmt,
 } from "../components.js";
 
@@ -66,9 +66,7 @@ export function mapViewsPanel({ getView, getThumbnail, onRestore } = {}) {
   function updateSub() {
     const sub = panelNode?.querySelector(".panel-head .sub");
     if (!sub) return;
-    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-    const page = Math.min(pages, Math.floor(offset / PAGE_SIZE) + 1);
-    sub.textContent = `${total} / ${maxViews} saved · page ${page} of ${pages}`;
+    sub.textContent = `${total} / ${maxViews} saved`;
   }
 
   async function load() {
@@ -114,7 +112,7 @@ export function mapViewsPanel({ getView, getThumbnail, onRestore } = {}) {
       btn("PREV", { size: "sm", tone: "ghost", disabled: offset <= 0, onClick: () => {
         offset = Math.max(0, offset - PAGE_SIZE); load();
       } }),
-      h("span", { class: "tiny muted", text: `PAGE ${page} / ${pages} · ${total} SAVED` }),
+      h("span", { class: "tiny muted", text: `Page ${page} of ${pages}` }),
       btn("NEXT", { size: "sm", tone: "ghost", disabled: offset + PAGE_SIZE >= total, onClick: () => {
         offset += PAGE_SIZE; load();
       } }),
@@ -269,17 +267,64 @@ export function mapViewsPanel({ getView, getThumbnail, onRestore } = {}) {
     if (e.key === "Enter") { e.preventDefault(); save(); }
   });
 
+  function askName(defaultName = "") {
+    return new Promise((resolve) => {
+      let settled = false;
+      let m = null;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+        try { m?.close(); } catch {}
+      };
+      const name = input({
+        value: defaultName, maxLength: 80, placeholder: "Name this view…",
+        autocomplete: "off",
+      });
+      const confirm = btn("SAVE VIEW", { tone: "primary", icon: "save", onClick: () => {
+        const clean = name.value.trim().slice(0, 80);
+        if (!clean) { toast("Give this view a name", "warn"); return; }
+        finish(clean);
+      } });
+      m = modal({
+        title: "Save map view",
+        sub: "Stores the current camera and a screenshot locally",
+        body: h("div", { class: "col gap-8" },
+          field("NAME", name, "If this name already exists you will be asked before it is replaced."),
+          h("div", { class: "tiny muted", text: viewMeta(getView?.() || {
+            lat: 0, lon: 0, zoom: 5, renderer: "2d",
+          }) })),
+        actions: [
+          btn("CANCEL", { tone: "ghost", onClick: () => finish(null) }),
+          confirm,
+        ],
+        onClose: () => finish(null),
+      });
+      name.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); confirm.click(); }
+      });
+    });
+  }
+
+  async function savePrompt() {
+    const name = await askName(nameInput.value.trim());
+    if (!name) return;
+    nameInput.value = name;
+    await save(false);
+  }
+
   panelNode = panel({
     title: "Saved Views",
-    sub: "0 / 100 saved · page 1 of 1",
+    sub: "0 / 100 saved",
     icon: "pin",
     body: h("div", { class: "col gap-8" },
       h("div", { class: "row gap-6 items-center" }, nameInput, saveBtn),
-      pager,
       listBox,
+      pager,
       clearBox,
       h("div", { class: "tiny dim", text: "Views and screenshots are stored in the local database. Click a view to inspect it, or GO to restore its camera." })),
   });
+  panelNode.savePrompt = savePrompt;
   load();
   return panelNode;
 }

@@ -359,6 +359,7 @@ export async function render(root, params = {}) {
   root.style.position = "relative";
   boot.classList.add("map-loading-overlay");
   root.appendChild(boot);
+  let savedViewsCtl = null;
   root.appendChild(pageHead({
     kicker: "COMMAND // TERRAIN",
     title: "Map & Terrain",
@@ -371,6 +372,7 @@ export async function render(root, params = {}) {
         : []),
       btn("IMPORT GPX", { icon: "upload", onClick: importGpx }),
       btn("EXPORT GPX", { icon: "download", onClick: () => download("/api/map/gpx/export", "darksec-waypoints.gpx") }),
+      btn("SAVE VIEW", { icon: "save", onClick: () => savedViewsCtl?.savePrompt() }),
       btn("NEW WAYPOINT", { icon: "plus", tone: "primary", onClick: () => addWaypoint() }),
     ],
   }));
@@ -518,16 +520,18 @@ export async function render(root, params = {}) {
   side.appendChild(wpPanel);
 
   const intelList = h("div", { class: "col gap-4" });
+  const intelCountEl = h("div", { class: "tiny muted mt-8", text: `${intelFeatures.length} mapped` });
   const intelPanel = panel({
     title: "Live Intel",
-    sub: `${intelFeatures.length} mapped · newest —`,
+    sub: "newest —",
     icon: "globe",
     body: h("div", { class: "col" },
       h("div", { class: "tiny muted mb-6", text: "Newest cached points. Click to recentre. Age is shown because a cached event is not a live warning." }),
-      intelList),
+      intelList,
+      intelCountEl),
   });
   side.appendChild(intelPanel);
-  side.appendChild(mapViewsPanel({
+  savedViewsCtl = mapViewsPanel({
     getView: () => ({ lat: view.lat, lon: view.lon, zoom: view.zoom, renderer: "2d" }),
     getThumbnail: () => mapViewThumbnail(canvas),
     onRestore: (saved) => {
@@ -539,7 +543,7 @@ export async function render(root, params = {}) {
       updateReadout({ lat: view.lat, lon: view.lon });
       toast(`View: ${saved.name}`);
     },
-  }));
+  });
 
   const layerRows = h("div", { class: "col gap-4" });
   const layerDefs = [
@@ -599,14 +603,7 @@ export async function render(root, params = {}) {
     body: h("div", { class: "col" },
       layerRows,
       h("div", { class: "mt-8" }, field("INTEL AGE FILTER", ageFilter)),
-      intelSummaryEl,
-      h("div", { class: "tiny dim mt-10", text: `${raster.length} raster source(s) · MBTiles ${mbtilesInfo.configured ? (mbtilesInfo.usable ? `${mbtilesInfo.count || 1} archive(s)${mbtilesInfo.vector ? " · vector (3D GL)" : ""}` : "configured · unusable") : "not configured"}` }),
-      cacheStatusEl,
-      labelStatusEl,
-      autoPackEl,
-      h("div", { class: "row gap-6 mt-8" },
-        btn("MANAGE OFFLINE MAP", { size: "sm", icon: "download", tone: "primary", onClick: openDownloadDialog }),
-        btn("REFRESH", { size: "sm", tone: "ghost", onClick: async () => { await Promise.all([refreshCache(), refreshMapIntel(), refreshAlpr(true)]); draw(); } }))),
+      intelSummaryEl),
   });
   side.appendChild(layersPanel);
   downloadJobsBox = h("div", { class: "col gap-6" }, h("div", { class: "tiny muted", text: "No active downloads." }));
@@ -614,15 +611,21 @@ export async function render(root, params = {}) {
   const onDownloadPointerUp = () => { downloadPointerDown = false; };
   downloadJobsBox.addEventListener("pointerdown", onDownloadPointerDown);
   document.addEventListener("pointerup", onDownloadPointerUp, true);
+  const downloadActionRow = h("div", { class: "row wrap gap-6 mt-8" },
+    btn("CLEAR HISTORY", { size: "sm", tone: "ghost", onClick: () => clearDownloadHistory() }),
+    btn("REFRESH TILES", { size: "sm", tone: "ghost", onClick: () => loadDownloadJobs() }));
+  const offlineInfo = h("div", { class: "col gap-4 mt-10", style: { borderTop: "1px solid var(--line)", paddingTop: "8px" } },
+    h("div", { class: "tiny dim", text: `${raster.length} raster source(s) · MBTiles ${mbtilesInfo.configured ? (mbtilesInfo.usable ? `${mbtilesInfo.count || 1} archive(s)${mbtilesInfo.vector ? " · vector (3D GL)" : ""}` : "configured · unusable") : "not configured"}` }),
+    cacheStatusEl,
+    labelStatusEl,
+    autoPackEl,
+    h("div", { class: "row wrap gap-6 mt-8" },
+      btn("MANAGE OFFLINE MAP", { size: "sm", icon: "download", tone: "primary", onClick: openDownloadDialog }),
+      btn("REFRESH", { size: "sm", tone: "ghost", onClick: async () => { await Promise.all([refreshCache(), refreshMapIntel(), refreshAlpr(true)]); draw(); } })));
   const downloadsPanel = panel({
-    title: "Downloads", icon: "download",
-    body: downloadJobsBox,
-    tools: [
-      btn("CLEAR HISTORY", { size: "sm", tone: "ghost", onClick: () => clearDownloadHistory() }),
-      btn("REFRESH", { size: "sm", tone: "ghost", onClick: () => loadDownloadJobs() }),
-    ],
+    title: "Downloads / Offline Map", icon: "download",
+    body: h("div", { class: "col" }, downloadJobsBox, downloadActionRow, offlineInfo),
   });
-  side.insertBefore(downloadsPanel, layersPanel);
   loadDownloadJobs();
   downloadJobsTimer = setInterval(loadDownloadJobs, 2500);
 
@@ -666,13 +669,14 @@ export async function render(root, params = {}) {
     legend.appendChild(h("div", { class: "legend-group" }, h("b", { text: group })));
     for (const [label, color, shape] of items) legend.appendChild(legendItem(label, color, shape));
   }
-  side.appendChild(panel({
+  const legendPanel = panel({
     title: "Legend", icon: "info",
     body: h("div", { class: "col gap-6" },
       legend,
       h("div", { class: "tiny dim", text: "Hazard dots scale with reported magnitude. Conflict diamonds are orange for monthly UCDP verified events and amber for unverified GDELT media reports; faded markers are older than 24 h. Satellite positions are propagated from cached TLEs, not observations; bright satellites are above your horizon, dim ones are below it." })),
     flush: false,
-  }));
+  });
+  side.replaceChildren(downloadsPanel, savedViewsCtl, wpPanel, intelPanel, layersPanel, legendPanel);
 
   /* --------------------------------------------------------------- render */
   function setCenterFromWorld(wx, wy) {
@@ -2811,7 +2815,8 @@ export async function render(root, params = {}) {
     }
     const s = intelSummaryData || {};
     const newest = s.newest_age_hours;
-    intelPanel.querySelector(".sub").textContent = `${rows.length} mapped · newest ${intelAge(newest)}`;
+    intelPanel.querySelector(".sub").textContent = `newest ${intelAge(newest)}`;
+    intelCountEl.textContent = `${rows.length} mapped`;
     const alprCount = (intelCctv || []).filter((c) => c && c.alpr).length;
     const alprText = intelAlpr.dataset_count
       ? `global ${intelAlpr.in_view ?? 0} in view / ${fmt.num(intelAlpr.dataset_count, 0)} total`
