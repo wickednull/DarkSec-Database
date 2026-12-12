@@ -622,6 +622,24 @@ def _source_cooldown_reason(source: str) -> str | None:
     return None
 
 
+def source_health(source: str) -> dict:
+    """Seconds and reason for a source cool-down, for the map UI."""
+    now = time.monotonic()
+    with _source_block_lock:
+        blocked = max(0, int(_source_blocked_until.get(source, 0.0) - now))
+        blocked_reason = _source_block_reason.get(source) or ""
+    with _source_fail_lock:
+        offline = max(0, int(_source_offline_until.get(source, 0.0) - now))
+    seconds = max(blocked, offline)
+    reason = _source_cooldown_reason(source) if seconds else ""
+    return {
+        "cooldown_seconds": seconds,
+        "blocked_seconds": blocked,
+        "offline_seconds": offline,
+        "cooldown_reason": reason or (blocked_reason if blocked else ""),
+    }
+
+
 def _mark_source_failure(source: str, exc: Exception) -> None:
     now = time.monotonic()
     with _source_fail_lock:
@@ -1827,6 +1845,16 @@ def _run_job(job: dict) -> None:
                 source_blocked = blocked.source or (batch[0][2] if batch else job["source"])
                 detail = _source_cooldown_reason(source_blocked) or str(blocked)
                 job["blocked"] = str(blocked)
+                if job.get("label") == "auto":
+                    # Auto-cache is disposable background work. Do not leave it
+                    # sleeping and retrying every cooldown while the operator is
+                    # just trying to look at cached tiles.
+                    job["state"] = "blocked"
+                    job["finished"] = time.time()
+                    _job_log(job, f"Auto-cache paused: {detail}. "
+                                  "It will retry after the provider cools down.", "warn")
+                    _persist_job(job, force=True)
+                    break
                 if stalled_since is None:
                     stalled_since = time.monotonic()
                 _job_log(job, f"Provider temporarily blocked the download: {detail} "
@@ -2641,6 +2669,7 @@ def sources_info(stats: Optional[dict] = None, wait: bool = True) -> list[dict]:
         if src.get("overlay"):
             continue
         s = stats.get(key, {})
+        health = source_health(key)
         out.append({
             "id": key,
             "name": src["name"],
@@ -2650,5 +2679,8 @@ def sources_info(stats: Optional[dict] = None, wait: bool = True) -> list[dict]:
             "tile_count": s.get("tile_count", 0),
             "total_mb": s.get("total_mb", 0),
             "zoom_range": s.get("zoom_range", []),
+            "cooldown_seconds": health["cooldown_seconds"],
+            "blocked_seconds": health["blocked_seconds"],
+            "cooldown_reason": health["cooldown_reason"],
         })
     return out

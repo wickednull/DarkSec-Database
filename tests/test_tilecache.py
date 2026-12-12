@@ -938,3 +938,20 @@ def test_provider_403_marks_a_temporary_cooldown(monkeypatch):
         assert "blocked" in (tilecache._source_cooldown_reason("esri_imagery") or "")
     finally:
         tilecache._clear_source_block("esri_imagery")
+
+
+def test_source_health_exposes_temporary_block_to_the_map():
+    from darksec import tilecache
+
+    tilecache._clear_source_block("esri_imagery")
+    try:
+        tilecache._mark_source_blocked("esri_imagery", 30, "HTTP 403")
+        health = tilecache.source_health("esri_imagery")
+        assert 0 < health["blocked_seconds"] <= 30
+        assert "blocked" in health["cooldown_reason"].lower()
+        info = next(item for item in tilecache.sources_info(stats={}, wait=False)
+                    if item["id"] == "esri_imagery")
+        assert info["blocked_seconds"] > 0
+        assert info["cooldown_seconds"] > 0
+    finally:
+        tilecache._clear_source_block("esri_imagery")

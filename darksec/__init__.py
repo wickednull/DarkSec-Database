@@ -3,5 +3,5 @@
 Offline-first survival, communications, navigation and SDR toolkit.
 """
 
-__version__ = "2.3.5"
+__version__ = "2.3.6"
 __codename__ = "NIGHTWATCH"

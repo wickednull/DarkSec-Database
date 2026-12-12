@@ -353,6 +353,7 @@ export async function render(root, params = {}) {
   let autoPackJob = false;
   let autoPackTimer = null;
   let lastPackKey = "";
+  const autoPackBlocked = {};
 
   boot.setProgress(85, "Building map interface");
   root.replaceChildren();
@@ -925,17 +926,34 @@ export async function render(root, params = {}) {
     labelStatusEl.className = "tiny warn-text";
   }
 
+  function autoBlockKey(source) {
+    return `darksec.map.autoBlocked.${source}`;
+  }
+
+  function sourceCooldown(source) {
+    const meta = sourceMeta[source] || {};
+    const server = Number(meta.cooldown_seconds) || 0;
+    let stored = 0;
+    try { stored = Number(localStorage.getItem(autoBlockKey(source))) || 0; } catch {}
+    const local = Math.max(0, Math.ceil((Math.max(autoPackBlocked[source] || 0, stored) - Date.now()) / 1000));
+    return Math.max(server, local);
+  }
+
   function updateAutoPackText() {
     if (!autoPackEl) return;
+    const cooldown = sourceCooldown(activeSource);
     autoPackEl.textContent = !autoPackEnabled
       ? "Auto-cache: off (Settings → Offline maps)"
       : !mapOnline
         ? "Auto-cache: on · offline, viewed tiles remain cached"
-        : autoPackJob ? "Auto-cache: downloading viewed area…" : "Auto-cache: on · online";
+        : cooldown > 0
+          ? `Auto-cache: paused · provider cooling down ${fmt.duration(cooldown)}`
+          : autoPackJob ? "Auto-cache: downloading viewed area…" : "Auto-cache: on · online";
   }
 
   function scheduleAutoPack(force = false) {
     if (!autoPackEnabled || !mapOnline || downloading || !tileAvailable || mbtilesInfo.raster) return;
+    if (sourceCooldown(activeSource) > 0) return;
     const key = `${view.lat.toFixed(3)}/${view.lon.toFixed(3)}/${view.zoom.toFixed(2)}`;
     if (!force && key === lastPackKey) return;
     lastPackKey = key;
@@ -943,18 +961,33 @@ export async function render(root, params = {}) {
     autoPackTimer = setTimeout(startAutoPack, 3000);
   }
 
+  async function refreshSourceHealth() {
+    try {
+      const r = await api.get("/api/map/cache/sources");
+      for (const s of r.sources || []) sourceMeta[s.id] = s;
+      updateAutoPackText();
+    } catch {}
+  }
+
   async function startAutoPack() {
     if (autoPackJob || downloading || !autoPackEnabled || !mapOnline || !tileAvailable || mbtilesInfo.raster) return;
+    if (sourceCooldown(activeSource) > 0) {
+      updateAutoPackText();
+      return;
+    }
     const bbox = viewportBounds();
     const maxZoom = Number(sourceMeta[activeSource]?.max_zoom) || 19;
-    const zMax = Math.max(6, Math.min(maxZoom, 15, Math.round(view.zoom) + 1));
+    // Auto-cache only the tiles the operator is actually looking at. The old
+    // z0..zMax pack could queue hundreds of thousands of tiles and was enough
+    // to trip a provider rate limit before the map finished opening.
+    const z = Math.max(1, Math.min(maxZoom, Math.round(view.zoom)));
     autoPackJob = true;
     updateAutoPackText();
     try {
       const job = await api.post("/api/map/cache/download", {
         lat_min: bbox.latMin, lat_max: bbox.latMax,
         lon_min: bbox.lonMin, lon_max: bbox.lonMax,
-        zoom_min: 0, zoom_max: zMax, source: activeSource, label: "auto",
+        zoom_min: z, zoom_max: z, source: activeSource, label: "auto",
         include_labels: labelsOverlay,
       });
       await pollAutoPack(job.id);
@@ -973,7 +1006,15 @@ export async function render(root, params = {}) {
         try { job = await api.get(`/api/map/cache/job/${jobId}`); }
         catch { resolve(); return; }
         if (["done", "error", "blocked", "cancelled", "paused"].includes(job.state)) {
+          if (job.state === "blocked" || job.state === "paused") {
+            const until = Date.now() + 5 * 60_000;
+            autoPackBlocked[activeSource] = until;
+            try { localStorage.setItem(autoBlockKey(activeSource), String(until)); } catch {}
+          } else if (job.state === "done") {
+            try { localStorage.removeItem(autoBlockKey(activeSource)); } catch {}
+          }
           if (job.downloaded) await refreshCache();
+          await refreshSourceHealth();
           resolve();
           return;
         }
