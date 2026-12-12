@@ -757,6 +757,16 @@ def test_defcon_parser_extracts_rapid_alerts_and_markets():
         <span data-live-price="oil-price-live">$91.80/bbl</span>
         <span class="hero-signals__trend hero-signals__trend--down"></span>
       </a>
+      <a href="/oil-prices" class="hero-signals__pill">
+        <span class="hero-signals__label">Oil (Brent)</span>
+        <span data-live-price="oil-price-live">$91.80/bbl</span>
+        <span class="hero-signals__trend hero-signals__trend--down"></span>
+      </a>
+      <a href="/financial-impact-monitor#live-markets" class="hero-signals__pill">
+        <span class="hero-signals__label">10Y Treasury</span>
+        <span data-live-price="treasury-10y-live">4.93%</span>
+        <span class="hero-signals__trend hero-signals__trend--flat"></span>
+      </a>
     </p>
     <nav class="livebox__chips">
       <a class="livebox__chip" href="/rapid-alerts?tab=group%3Amilitary" data-cat-key="group:military">Military <span class="livebox__chip-n">13<span class="livebox__sr"> alerts</span></span></a>
@@ -777,10 +787,12 @@ def test_defcon_parser_extracts_rapid_alerts_and_markets():
     assert data["alert_counts"][0]["label"] == "Military"
     assert data["alert_counts"][0]["count"] == 13
     assert data["alerts_total_24h"] == 108
-    assert data["market_signals"] == [{
-        "label": "Oil", "value": "$91.80/bbl", "trend": "down",
-        "url": "https://www.defconlevel.com/financial-impact-monitor#live-markets",
-    }]
+    assert data["market_signals"] == [
+        {"label": "Oil", "value": "$91.80/bbl", "trend": "down",
+         "url": "https://www.defconlevel.com/financial-impact-monitor#live-markets"},
+        {"label": "10Y Treasury", "value": "4.93%", "trend": "flat",
+         "url": "https://www.defconlevel.com/financial-impact-monitor#live-markets"},
+    ]
 
 
 def test_defcon_commands_page_enrichment():

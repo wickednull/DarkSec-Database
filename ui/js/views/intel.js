@@ -22,7 +22,22 @@ const TAB_ITEMS = [
 ];
 
 /* Market trend pills: the arrow itself carries the direction colour so the
-   signal reads at a glance even when the theme accent is not green. */
+   signal reads at a glance even when the theme accent is not green. Duplicate
+   labels such as "Oil" and "Oil (Brent)" are collapsed to one signal. */
+function dedupeMarkets(markets) {
+  const seen = new Set();
+  return (markets || []).filter((m) => {
+    const key = String(m.label || "").toLowerCase()
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function marketSignal(m) {
   const trend = m.trend === "up" || m.trend === "down" ? m.trend : "flat";
   const arrow = trend === "up" ? "▲" : trend === "down" ? "▼" : "•";
@@ -185,7 +200,7 @@ export async function render(root, params = {}) {
       body.appendChild(list);
       body.appendChild(h("div", { class: "tiny muted", text: `${cmds.length} commands tracked (${(cmds || []).filter((c) => c.category === "geographic").length} geographic, ${(cmds || []).filter((c) => c.category === "functional").length} functional, ${(cmds || []).filter((c) => c.category === "monitoring").length} monitoring). Readiness is the site's own per-command estimate, separate from the single DEFCON level.` }));
     }
-    const markets = defcon.market_signals || [];
+    const markets = dedupeMarkets(defcon.market_signals);
     if (markets.length) {
       const mrow = h("div", { class: "row wrap gap-6 items-center" });
       mrow.appendChild(h("span", { class: "tiny muted", text: "MARKET SIGNALS" }));
@@ -414,7 +429,7 @@ export async function render(root, params = {}) {
   }
 
   function buildDefconMarkets(dd) {
-    const markets = dd.market_signals || [];
+    const markets = dedupeMarkets(dd.market_signals);
     if (!markets.length) return h("div", { class: "small muted", text: "No market signals parsed from the current-level page." });
     const list = h("div", { class: "col gap-6" });
     for (const m of markets) {

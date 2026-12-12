@@ -212,6 +212,12 @@ def _parse_alert_counts(page: str) -> list[dict[str, Any]]:
     return counts
 
 
+def _market_key(label: str) -> str:
+    """Normalise labels so 'Oil' and 'Oil (Brent)' count as one signal."""
+    text = re.sub(r"\([^)]*\)", " ", str(label or "")).lower()
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+
 def _parse_market_signals(page: str) -> list[dict[str, Any]]:
     signals: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -223,7 +229,7 @@ def _parse_market_signals(page: str) -> list[dict[str, Any]]:
         trend = _first(r"hero-signals__trend--(up|down)", chunk) or "flat"
         if label and value:
             label, value = _text(label), _text(value)
-            key = f"{label}|{value}"
+            key = _market_key(label) or label.lower()
             if key in seen:
                 continue
             seen.add(key)
