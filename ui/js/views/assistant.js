@@ -169,8 +169,35 @@ export async function render(root) {
   const layout = h("div", { class: "assistant-layout mt-8" });
   const main = h("div", { class: "col gap-12 assistant-main" });
   const side = h("div", { class: "col gap-12 assistant-side" });
+  const mobileTabs = h("div", { class: "assistant-mobile-tabs", role: "tablist", "aria-label": "Delamain panels" });
+  const mobileTabDefs = [
+    ["chat", "CHAT", "cpu"],
+    ["history", "HISTORY", "clock"],
+    ["prompts", "PROMPTS", "file-text"],
+    ["model", "MODEL", "settings"],
+  ];
+  function setMobileTab(tab) {
+    layout.dataset.mobileTab = tab;
+    mobileTabs.querySelectorAll("[data-tab]").forEach((el) => {
+      const on = el.dataset.tab === tab;
+      el.classList.toggle("active", on);
+      el.setAttribute("aria-selected", on ? "true" : "false");
+      el.tabIndex = on ? 0 : -1;
+    });
+  }
+  mobileTabDefs.forEach(([id, label, iconName]) => {
+    const b = h("button", {
+      class: "assistant-mobile-tab" + (id === "chat" ? " active" : ""),
+      "data-tab": id, role: "tab", "aria-selected": id === "chat" ? "true" : "false",
+      tabIndex: id === "chat" ? 0 : -1,
+      onClick: () => setMobileTab(id),
+    });
+    b.append(h("span", { "data-icon": iconName, "aria-hidden": "true" }), h("span", { text: label }));
+    mobileTabs.appendChild(b);
+  });
+  layout.dataset.mobileTab = "chat";
   layout.append(main, side);
-  root.appendChild(layout);
+  root.append(mobileTabs, layout);
 
   // Conversation picker
   const newConvBtn = btn("NEW CHAT", { size: "sm", icon: "plus", onClick: () => createConversation() });
@@ -201,7 +228,7 @@ export async function render(root) {
     const sel = select(opts, state.conversationId ? String(state.conversationId) : "");
     sel.addEventListener("change", () => {
       const v = sel.value;
-      if (v) loadConversation(parseInt(v, 10));
+      if (v) { loadConversation(parseInt(v, 10)); setMobileTab("chat"); }
       else { state.conversationId = null; state.messages = []; transcript.replaceChildren(intro); }
     });
     if (old) old.replaceWith(sel);
@@ -936,17 +963,17 @@ export async function render(root) {
     ["CBRN caution", "Using included context if present, give conservative CBRN/hazard precautions and immediate next checks. Do not invent readings or declare areas safe."],
     ["Route planning", "Help me think through route planning risks and checks (weather, hazards, timing, comms, contingencies). Ask for origin/destination/constraints if needed."],
   ];
-  side.appendChild(panel({
-    title: "Conversations", icon: "cpu", cls: "assistant-side-panel",
+  const historyPanel = panel({
+    title: "Conversations", icon: "cpu", cls: "assistant-side-panel assistant-side-history",
     body: convContainer,
-  }));
-  side.appendChild(panel({
-    title: "Quick Prompts", icon: "cpu", cls: "assistant-side-panel",
-    body: h("div", { class: "quick-grid" }, ...quick.map(([label, text]) => btn(label, { tone: "ghost", size: "sm", class: "quick-btn", onClick: () => { promptInput.value = text; promptInput.focus(); } })))
-  }));
+  });
+  const promptsPanel = panel({
+    title: "Quick Prompts", icon: "cpu", cls: "assistant-side-panel assistant-side-prompts",
+    body: h("div", { class: "quick-grid" }, ...quick.map(([label, text]) => btn(label, { tone: "ghost", size: "sm", class: "quick-btn", onClick: () => { promptInput.value = text; promptInput.focus(); setMobileTab("chat"); } })))
+  });
   refreshTtsRuntime();
-  side.appendChild(panel({
-    title: "Model", icon: "cpu", cls: "assistant-side-panel",
+  const modelPanel = panel({
+    title: "Model", icon: "cpu", cls: "assistant-side-panel assistant-side-model",
     body: h("div", { class: "col gap-8" },
       modelBox,
       h("details", { class: "small" },
@@ -957,7 +984,8 @@ export async function render(root) {
         location.hash = "#/settings?section=assistant";
         setTimeout(() => document.getElementById("set-voice")?.scrollIntoView({ block: "start" }), 350);
       } }))
-  }));
+  });
+  side.append(historyPanel, promptsPanel, modelPanel);
   loadCapabilities(state.selectedModel);
 
   async function createConversation() {

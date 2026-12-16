@@ -6,6 +6,7 @@ import {
 import { openRecordForm } from "./records.js";
 import { positionConfidence, opsecActive } from "./views/shared.js?v=opsec-1";
 import { setSoundEnabled } from "./sound.js";
+import { openNetworkWizard, maybeNetworkSetup } from "./network.js";
 
 import * as dashboard from "./views/dashboard.js?v=better-3";
 
@@ -70,6 +71,12 @@ function restorePaletteFocus() {
     try { el.focus(); } catch {}
   }
 }
+
+function registerPWA() {
+  if (!("serviceWorker" in navigator)) return;
+  // Root-scoped worker makes the app installable as a PWA; it caches nothing.
+  navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+}
 let coordTimer = null;
 let netDown = false;
 let lastStatus = null;
@@ -93,6 +100,7 @@ async function boot() {
   updateStatusUI(lastStatus);
   updateBadges(lastStatus);
   warnSchema(lastStatus);
+  registerPWA();
   document.getElementById("app").hidden = false;
   try {
     if (localStorage.getItem("darksec.nav.collapsed") === "1") {
@@ -110,6 +118,7 @@ async function boot() {
   window.addEventListener("hashchange", route);
   route();
   startClock();
+  setTimeout(maybeNetworkSetup, 1200);
   refreshGrid();
   pollSync();
   syncTimer = setInterval(() => {
@@ -288,13 +297,11 @@ function bindChrome() {
   if (defconPill) defconPill.addEventListener("click", () => { location.hash = "#/intel"; });
 
   const netPill = document.getElementById("netPill");
-  if (netPill) netPill.addEventListener("click", async () => {
-    try {
-      await api.post("/api/sync/now", {});
-      await pollSync();
-      toast("Sync cycle requested — public feeds refresh in the background");
-    } catch { toast("Backend unreachable", "error"); }
-  });
+  if (netPill) {
+    netPill.style.cursor = "pointer";
+    netPill.title = "Network setup (Wi-Fi / Ethernet)";
+    netPill.addEventListener("click", () => openNetworkWizard());
+  }
 
   document.addEventListener("keydown", (e) => {
     const mod = e.ctrlKey || e.metaKey;
