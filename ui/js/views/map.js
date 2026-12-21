@@ -614,7 +614,7 @@ export async function render(root, params = {}) {
   document.addEventListener("pointerup", onDownloadPointerUp, true);
   const downloadActionRow = h("div", { class: "row wrap gap-6 mt-8" },
     btn("CLEAR HISTORY", { size: "sm", tone: "ghost", onClick: () => clearDownloadHistory() }),
-    btn("REFRESH TILES", { size: "sm", tone: "ghost", onClick: () => loadDownloadJobs() }));
+    btn("REFRESH", { size: "sm", tone: "ghost", onClick: () => loadDownloadJobs() }));
   const offlineInfo = h("div", { class: "col gap-4 mt-10", style: { borderTop: "1px solid var(--line)", paddingTop: "8px" } },
     h("div", { class: "tiny dim", text: `${raster.length} raster source(s) · MBTiles ${mbtilesInfo.configured ? (mbtilesInfo.usable ? `${mbtilesInfo.count || 1} archive(s)${mbtilesInfo.vector ? " · vector (3D GL)" : ""}` : "configured · unusable") : "not configured"}` }),
     cacheStatusEl,
@@ -622,7 +622,7 @@ export async function render(root, params = {}) {
     autoPackEl,
     h("div", { class: "row wrap gap-6 mt-8" },
       btn("MANAGE OFFLINE MAP", { size: "sm", icon: "download", tone: "primary", onClick: openDownloadDialog }),
-      btn("REFRESH", { size: "sm", tone: "ghost", onClick: async () => { await Promise.all([refreshCache(), refreshMapIntel(), refreshAlpr(true)]); draw(); } })));
+      btn("REFRESH TILES", { size: "sm", tone: "ghost", onClick: async () => { await Promise.all([refreshCache(), refreshMapIntel(), refreshAlpr(true)]); draw(); } })));
   const downloadsPanel = panel({
     title: "Downloads / Offline Map", icon: "download",
     body: h("div", { class: "col" }, downloadJobsBox, downloadActionRow, offlineInfo),
