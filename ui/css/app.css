@@ -1564,6 +1564,7 @@ body.map-fullscreen-lock { overflow: hidden; }
   .top-pill#gridPill { display: none; }
   .defcon-code { display: none; }
   .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .map-side { max-height: min(70vh, 760px); }
 }
 @media (max-width: 1100px) {
   :root { --side-w: 62px; }
@@ -1579,6 +1580,7 @@ body.map-fullscreen-lock { overflow: hidden; }
   .classification .class-sub { display: none; }
   .clock { display: none; }
   .map-layout { grid-template-columns: minmax(0, 1fr) 260px; }
+  .map-side { max-height: 82dvh; }
   .reader-layout { grid-template-columns: 190px minmax(0, 1fr); }
 }
 @media (max-width: 860px) {
