@@ -956,7 +956,8 @@ export async function render(root) {
       btn("OPEN VOICE SETTINGS", { size: "sm", tone: "ghost", icon: "volume-2", onClick: () => {
         location.hash = "#/settings?section=assistant";
         setTimeout(() => document.getElementById("set-voice")?.scrollIntoView({ block: "start" }), 350);
-      } }))
+      }}),
+	  btn("STOP SPEAKING", { size: "sm", tone: "ghost", icon: "volume-x", onClick: () => stopSpeaking() }) )
   }));
   loadCapabilities(state.selectedModel);
 
