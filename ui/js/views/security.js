@@ -7,6 +7,7 @@ import {
 } from "../components.js";
 import { openRecordForm, deleteRecord, recordTable, rowActions, severityTone } from "../records.js";
 import { kv, referenceSection, severityBadge, printText } from "./shared.js?v=opsec-1";
+import { speakAnyText, stopSpeaking, isSpeaking, refreshTtsRuntime } from "../voice.js";
 
 let lastTab = "vault";
 let selectedNoteId = null;
@@ -146,6 +147,25 @@ function vaultSection(root, vault, notes) {
     text: "Notes are encrypted with AES-256-GCM. The key exists only in the backend process memory and is discarded on manual lock or shutdown." }));
   grid.appendChild(panel({ title: "Encrypted notes", sub: `${notes.length} stored`, icon: "lock", body: side }));
 
+  const speakingNow = isSpeaking();
+  const speakBtn = btn(speakingNow ? "STOP" : "READ ALOUD", { size: "sm", tone: "ghost", icon: speakingNow ? "square" : "volume-2", onClick: () => {
+    if (isSpeaking()) { stopSpeaking(); updateSpeakBtnUI(false); return; }
+    const last = body.value;
+    if (!last) { toast("No note to read", "warn"); return; }
+    speakAnyText("Title: " + title.value + ". Content: " + body.value, (s) => { updateSpeakBtnUI(s === "speaking"); });
+  }
+  });
+  function updateSpeakBtnUI(active) {
+    const label = speakBtn.querySelector("span");
+    if (label) label.textContent = active ? "STOP" : "READ ALOUD";
+    const iconNode = speakBtn.querySelector("svg");
+    if (iconNode) {
+      iconNode.innerHTML = active
+        ? '<rect x="5" y="5" width="14" height="14" rx="1"/>'
+        : '<path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>';
+    }
+  }
+  if (speakingNow) { updateSpeakBtnUI(true); }
   const current = notes.find((n) => n.id === selectedNoteId) || null;
   const editorBody = h("div", { class: "col" });
   const title = input({ type: "text", value: pendingNewNote ? "" : current?.title || "", placeholder: "Note title", maxlength: "300" });
@@ -159,7 +179,9 @@ function vaultSection(root, vault, notes) {
       h("span", { class: "tiny muted", text: current ? `Updated ${fmt.date(current.updated)}` : "New note — not yet saved" }),
       h("div", { class: "row" },
         current ? btn("DELETE", { size: "sm", tone: "danger", onClick: () => deleteNote(current, root) }) : null,
-        btn("SAVE NOTE", { size: "sm", tone: "primary", icon: "save", onClick: saveNote }))),
+        speakBtn,		
+        btn("SAVE NOTE", { size: "sm", tone: "primary", icon: "save", onClick: saveNote })
+	  )),
   );
   grid.appendChild(panel({
     title: current ? (current.title || "Untitled note") : "New encrypted note",
