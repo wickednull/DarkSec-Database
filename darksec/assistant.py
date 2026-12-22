@@ -1413,7 +1413,9 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
             "name and the page or section reported in the tool result (for example "
             "\"Manual — p. 42\"); never invent page numbers, and say when a document has "
             "no page-level index. Call write tools only when the operator asks you to "
-            "save/record something. Writes are rate-limited by the server."
+            "save/record something. Writes are rate-limited by the server. If none of "
+            "these tools fits the job, call discover_tools with a plain-language "
+            "description of what you need; matching tools become callable on your next turn."
         )
         if cfg.get("medical_tools"):
             sys += (
@@ -2226,6 +2228,118 @@ def tool_specs(cfg: dict | None = None) -> list[dict]:
     return specs
 
 
+# ------------------------------------------------------------ tool discovery
+# The intent regexes in select_tool_names() keep the default tool payload small,
+# but they miss paraphrases ("what's running low?"). discover_tools lets the
+# model ask for tools by describing the job itself; matches are appended to the
+# live payload and are callable on the next round.
+DISCOVER_TOOL_SPEC = {
+    "type": "function",
+    "function": {
+        "name": "discover_tools",
+        "description": (
+            "Find extra local tools by describing the job in plain language "
+            "(for example: 'check inventory' or 'convert coordinates'). "
+            "Matching tools become callable on your next turn."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "What you need to do."},
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+_DISCOVER_MAX_CALLS = 2
+_DISCOVER_MAX_TOOLS = 12
+_TOOL_STOPWORDS = {
+    "the", "and", "for", "with", "from", "that", "this", "what", "when", "where",
+    "which", "need", "want", "can", "you", "your", "please", "about", "into",
+    "get", "use", "using", "tool", "tools", "find", "show", "tell", "give",
+    "help", "how", "why", "all", "any", "some", "are", "was", "were", "has",
+    "have", "had", "will", "would", "could", "should", "i", "my", "me", "it",
+    "its", "of", "to", "in", "on", "at", "is", "do", "does", "did", "a", "an",
+    "something", "anything", "there", "them", "they", "their", "now", "just",
+}
+
+
+def tool_catalog(cfg: dict) -> list[dict]:
+    """Name + description for every tool this configuration may offer."""
+    out: list[dict] = []
+    for spec in tool_specs(cfg):
+        fn = spec.get("function") or {}
+        name = str(fn.get("name") or "").strip()
+        if not name:
+            continue
+        out.append({"name": name, "description": str(fn.get("description") or "")})
+    return out
+
+
+def discover_tools(cfg: dict, query: str, limit: int = 6) -> dict:
+    """Rank the local tool catalog against a plain-language description."""
+    q = str(query or "").strip()
+    tokens = [t for t in re.findall(r"[a-z0-9]+", q.lower())
+              if len(t) >= 3 and t not in _TOOL_STOPWORDS]
+    scored: list[tuple[int, str, str]] = []
+    for item in tool_catalog(cfg):
+        name = item["name"]
+        plain_words = name.split("_")
+        plain = " ".join(plain_words)
+        desc = item["description"].lower()
+        score = 0
+        if q and q.lower() in plain:
+            score += 10
+        for tok in tokens:
+            if tok in plain_words:
+                score += 6
+            elif tok in plain:
+                score += 4
+            if tok in desc:
+                score += 2
+        for group, names in _TOOL_GROUPS.items():
+            if name in names and any(tok in group for tok in tokens):
+                score += 3
+        if score:
+            scored.append((score, name, item["description"]))
+    scored.sort(key=lambda row: (-row[0], row[1]))
+    picks = [{"name": n, "description": d} for _, n, d in scored[:max(1, limit)]]
+    out: dict = {"query": q, "tools": picks, "matched": len(scored), "ok": bool(picks)}
+    if not picks:
+        out["error"] = "No tool matched that description. Try a simpler verb or a group name."
+        out["groups"] = sorted(_TOOL_GROUPS)
+    return out
+
+
+def _tool_names_in(tools: list[dict] | None) -> set[str]:
+    return {str((s.get("function") or {}).get("name") or "") for s in (tools or [])}
+
+
+def _discover_and_expand(cfg: dict, args: dict, payload: dict, budget: dict) -> dict:
+    """Run discover_tools and add the matched specs to the live request payload."""
+    calls = int(budget.get("discover", 0) or 0)
+    if calls >= _DISCOVER_MAX_CALLS:
+        return {"ok": False, "error": f"Tool discovery is limited to {_DISCOVER_MAX_CALLS} calls per request."}
+    budget["discover"] = calls + 1
+    result = discover_tools(cfg, str((args or {}).get("query") or ""))
+    existing = _tool_names_in(payload.get("tools"))
+    specs = {str((s.get("function") or {}).get("name") or ""): s for s in tool_specs(cfg)}
+    added: list[str] = []
+    for item in result.get("tools") or []:
+        name = str(item.get("name") or "")
+        if not name or name in existing or name not in specs:
+            continue
+        if len(existing) >= _DISCOVER_MAX_TOOLS:
+            result["capped"] = True
+            break
+        payload.setdefault("tools", []).append(specs[name])
+        existing.add(name)
+        added.append(name)
+    result["added"] = added
+    return result
+
+
 def _tool_call_args(tc: dict) -> tuple[str, dict]:
     fn = (tc or {}).get("function") or {}
     name = str(fn.get("name") or "").strip()
@@ -2285,14 +2399,19 @@ def _tool_result_text(result: Any) -> str:
 
 
 def _tools_for_turn(cfg: dict, prompt: str, tool_executor) -> list[dict] | None:
-    """Decide whether this turn gets the (expensive) tool definitions."""
+    """Decide which tool definitions this turn gets.
+
+    Intent regexes pick a small starting set; discover_tools is always offered
+    in auto mode so the model can pull in anything the regexes missed.
+    """
     if not tool_executor or not cfg.get("tools", True):
         return None
-    names = select_tool_names(cfg, prompt)
-    if not names:
-        return None
+    names = set(select_tool_names(cfg, prompt) or set())
+    names.add("discover_tools")
     specs = [spec for spec in tool_specs(cfg)
              if spec["function"]["name"] in names]
+    if not any((s.get("function") or {}).get("name") == "discover_tools" for s in specs):
+        specs.append(DISCOVER_TOOL_SPEC)
     if vault_read_only_intent(prompt) or vault_edit_intent(prompt):
         specs = [spec for spec in specs
                  if spec["function"]["name"] not in ("save_note", "save_log_entry")]
@@ -2311,7 +2430,7 @@ def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, 
     # answer, which shows up as "truncated" or empty content. Raise the
     # effective context floor only for turns that actually carry tools.
     num_ctx = int(cfg["num_ctx"])
-    if tools and num_ctx < 8192:
+    if tools and len(tools) > 1 and num_ctx < 8192:
         num_ctx = 8192
     # Keep the chat history inside the model's context window. ~2.6 chars per
     # token is a conservative CPU-model estimate; the system prompt/tools and
@@ -2343,6 +2462,7 @@ def chat(db: Database, prompt: str, history: list[dict] | None = None, context: 
 
     messages = payload["messages"]
     tool_events: list[dict] = []
+    budget: dict = {}
     data: dict = {}
     content = ""
     all_content = ""
@@ -2371,7 +2491,9 @@ def chat(db: Database, prompt: str, history: list[dict] | None = None, context: 
             messages.append({"role": "assistant", "content": str(content or ""), "tool_calls": calls})
             for tc in list(calls)[:4]:
                 name, args = _tool_call_args(tc)
-                if not interactive_confirm and name in CONFIRMABLE_TOOLS:
+                if name == "discover_tools":
+                    out = _discover_and_expand(cfg, args, payload, budget)
+                elif not interactive_confirm and name in CONFIRMABLE_TOOLS:
                     out = {"ok": False, "error": "This write requires the interactive confirmation flow. Use the streaming chat UI."}
                 else:
                     try:
@@ -2427,6 +2549,7 @@ def chat_stream(db: Database, prompt: str, history: list[dict] | None = None, co
     cfg, use_model, payload = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=True, images=images, tools=tools)
     messages = payload["messages"]
     tool_events: list[dict] = []
+    budget: dict = {}
     final_model = use_model
     full_content = ""
     try:
@@ -2482,6 +2605,14 @@ def chat_stream(db: Database, prompt: str, history: list[dict] | None = None, co
                 for tc in list(calls)[:4]:
                     name, args = _tool_call_args(tc)
                     yield {"type": "tool_start", "name": name, "model": final_model}
+                    if name == "discover_tools":
+                        out = _discover_and_expand(cfg, args, payload, budget)
+                        tool_events.append({"name": name, "args": args, "result": out})
+                        messages.append({"role": "tool", "tool_name": name,
+                                         "content": _tool_result_text(out)})
+                        yield {"type": "tool", "name": name, "result": out,
+                               "model": final_model}
+                        continue
                     if tool_preflight is not None:
                         try:
                             events = tool_preflight(name, args)

@@ -170,7 +170,7 @@ A few latency notes, because they matter on slower hardware:
 - The configured model is preloaded when the assistant opens and kept in memory for 30 minutes (`assistant_keep_alive`), so the first message doesn't pay the cold-load cost.
 - Model capabilities are probed once per model and cached for 60 seconds; text-only chat does not pay an `/api/show` round-trip on every turn.
 - **Timeout (sec)** is the per-request Ollama read timeout. The chat view reports a stall only after that many seconds pass with no streamed activity. Image generation streams step progress, which resets that watchdog.
-- Tool definitions cost a chunk of prompt tokens on CPU. They're attached only when the message asks for live conditions, a library lookup, or a save action; disable **Load tools only when needed** to always send them.
+- Tool definitions cost a chunk of prompt tokens on CPU. They're attached only when the message asks for live conditions, a library lookup, or a save action &mdash; plus one small `discover_tools` definition, so Delamain can pull in any other tool by describing the job in plain language.
 - Retrieved library excerpts are injected only for manual/document questions. Keep the system prompt and context-token setting stable during a chat so Ollama can reuse its cached prompt prefix.
 
 ## Desktop shell (Electron)

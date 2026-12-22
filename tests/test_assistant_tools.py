@@ -470,11 +470,11 @@ def test_tool_selection_is_intent_scoped():
 
     task_names = {s["function"]["name"] for s in assistant._tools_for_turn(
         base, "what tasks are open", lambda name, args: {})}
-    assert task_names == {"list_tasks", "create_task", "complete_task", "update_task"}
+    assert task_names == {"list_tasks", "create_task", "complete_task", "update_task", "discover_tools"}
 
     file_names = {s["function"]["name"] for s in assistant._tools_for_turn(
         {**base, "system_tools": True}, "read the file notes.txt", lambda name, args: {})}
-    assert file_names == {"list_system_directory", "read_system_file", "write_system_file"}
+    assert file_names == {"list_system_directory", "read_system_file", "write_system_file", "discover_tools"}
 
     calc_names = {s["function"]["name"] for s in assistant._tools_for_turn(
         base, "calculate wind chill for 0 C and 20 km/h", lambda name, args: {})}
@@ -735,3 +735,50 @@ def test_image_only_documents_are_not_reextracted_every_index(tmpdb):
     _, changed = library._upsert_meta(tmpdb, doc)
     assert changed is True
     assert tmpdb.one("SELECT text_ts FROM library_docs WHERE id=?", (doc_id,))["text_ts"] is None
+
+
+# --------------------------------------------------------------- discovery
+def test_tools_for_turn_offers_discovery_for_unknown_intents(tmpdb):
+    cfg = assistant._settings(tmpdb)
+    specs = assistant._tools_for_turn(cfg, "hello there", lambda name, args: {})
+    assert [s["function"]["name"] for s in specs] == ["discover_tools"]
+
+    specs = assistant._tools_for_turn(cfg, "check my tasks", lambda name, args: {})
+    names = [s["function"]["name"] for s in specs]
+    assert "list_tasks" in names and "discover_tools" in names
+
+
+def test_tools_for_turn_stays_off_without_executor(tmpdb):
+    cfg = assistant._settings(tmpdb)
+    assert assistant._tools_for_turn(cfg, "check my tasks", None) is None
+
+
+def test_discover_tools_ranks_relevant_tools(tmpdb):
+    cfg = assistant._settings(tmpdb)
+    out = assistant.discover_tools(cfg, "what's running low in my inventory stock")
+    names = [t["name"] for t in out["tools"]]
+    assert out["ok"] is True
+    assert "query_inventory" in names or "adjust_inventory" in names
+
+
+def test_discover_tools_unknown_query_reports_groups(tmpdb):
+    cfg = assistant._settings(tmpdb)
+    out = assistant.discover_tools(cfg, "frobnicate the flux capacitor")
+    assert out["ok"] is False
+    assert out["tools"] == []
+    assert "vault" in out["groups"]
+
+
+def test_discover_expands_payload_and_respects_caps(tmpdb):
+    cfg = assistant._settings(tmpdb)
+    payload = {"tools": [assistant.DISCOVER_TOOL_SPEC]}
+    budget = {}
+    out = assistant._discover_and_expand(cfg, {"query": "inventory"}, payload, budget)
+    names = [s["function"]["name"] for s in payload["tools"]]
+    assert "query_inventory" in names
+    assert set(out["added"]) <= set(names)
+
+    # One more call is allowed, then the per-request budget stops it.
+    assistant._discover_and_expand(cfg, {"query": "tasks"}, payload, budget)
+    blocked = assistant._discover_and_expand(cfg, {"query": "tasks"}, payload, budget)
+    assert blocked["ok"] is False
