@@ -113,6 +113,34 @@ function imageUrl(p) {
   return `/api/assistant/image/${encodeURIComponent(name)}`;
 }
 
+function parseStoredMeta(raw) {
+  const text = String(raw || "");
+  if (text.startsWith("{")) {
+    try {
+      const data = JSON.parse(text);
+      return { doneReason: data.done_reason || "", sources: Array.isArray(data.sources) ? data.sources : [] };
+    } catch {}
+  }
+  return { doneReason: text, sources: [] };
+}
+
+function renderSources(sources) {
+  const items = (Array.isArray(sources) ? sources : []).filter((s) => s && (s.name || s.id != null));
+  if (!items.length) return null;
+  const box = h("details", { class: "msg-sources" });
+  box.appendChild(h("summary", { text: `SOURCES (${items.length})` }));
+  for (const s of items) {
+    const page = Number(s.page) || 0;
+    const href = s.id != null ? `#/library?doc=${encodeURIComponent(s.id)}${page ? `&page=${page}` : ""}` : null;
+    const row = href ? h("a", { class: "src-item", href }) : h("div", { class: "src-item" });
+    row.appendChild(h("span", { class: "src-name", text: s.name || "Document" }));
+    if (page) row.appendChild(h("span", { class: "src-page", text: `p. ${page}` }));
+    if (s.snippet) row.appendChild(h("span", { class: "src-snip", text: String(s.snippet).slice(0, 220) }));
+    box.appendChild(row);
+  }
+  return box;
+}
+
 export async function render(root) {
   root.replaceChildren(loading("Loading survival AI…"));
   let status = null;
@@ -277,7 +305,7 @@ export async function render(root) {
     h("div", { class: "small", style: { whiteSpace: "pre-wrap" }, text: "Ask for field planning help, SITREP drafting, checklists, triage prompts, comms/logistics planning, map/intel interpretation, or gear/water/food/power reasoning. Attach/paste/drop images for vision models; image-capable models can generate pictures, which are saved locally and can be downloaded. MIC handles voice input and READ/READ ALOUD uses a browser voice or the local system voice. I can include a cached app-context snapshot if enabled. I won’t invent live readings." })
   );
   transcript.appendChild(intro);
-  for (const m of (state.messages || [])) addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false });
+  for (const m of (state.messages || [])) addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false, sources: m.sources || [] });
   if (state.sending) {
     const note = h("div", { class: "callout small amber" }, h("div", { class: "small", style: { whiteSpace: "pre-wrap" }, text: "Delamain is responding… switching tabs won't cancel it; the reply will appear here when it finishes." }));
     transcript.appendChild(note);
@@ -291,7 +319,7 @@ export async function render(root) {
     const prevTop = transcript.scrollTop;
     const wasFollowing = followBottom;
     transcript.replaceChildren(intro);
-    for (const m of (state.messages || [])) addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false });
+    for (const m of (state.messages || [])) addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false, sources: m.sources || [] });
     if (state.sending) {
       const note = h("div", { class: "callout small amber" }, h("div", { class: "small", style: { whiteSpace: "pre-wrap" }, text: "Delamain is responding… switching tabs won't cancel it; the reply will appear here when it finishes." }));
       transcript.appendChild(note);
@@ -688,6 +716,7 @@ export async function render(root) {
     if (!data) return null;
     const bits = [];
     if (data.model) bits.push(`model ${data.model}`);
+    if (data.ocr_used) bits.push("image text via local OCR");
     if (data.prompt_eval_count != null) bits.push(`prompt ${data.prompt_eval_count} tok`);
     if (data.eval_count != null) bits.push(`${data.eval_count} tok out`);
     if (data.eval_count && data.eval_duration) {
@@ -730,7 +759,7 @@ export async function render(root) {
     const record = opts.record !== false;
     const ts = meta || nowTs();
     if (record && (role === "user" || role === "assistant")) {
-      state.messages.push({ role, content: String(content || ""), meta: ts, images: Array.isArray(images) ? images : [] });
+      state.messages.push({ role, content: String(content || ""), meta: ts, images: Array.isArray(images) ? images : [], sources: Array.isArray(opts.sources) ? opts.sources : [] });
       if (state.messages.length > 200) state.messages = state.messages.slice(-160);
     }
     const isUser = role === "user";
@@ -752,6 +781,8 @@ export async function render(root) {
         body.textContent = String(content || "(failed to render response)");
       }
       enhanceCodeBlocks(body);
+      const sourcesNode = renderSources(opts.sources);
+      if (sourcesNode) box.appendChild(sourcesNode);
       box.appendChild(body);
       const saveBtn = btn("SAVE TO VAULT", { size: "sm", tone: "ghost", icon: "lock", onClick: async () => {
         try {
@@ -872,9 +903,9 @@ export async function render(root) {
         return;
       }
       const items = res?.items || [];
-      state.messages = items.map(m => ({ role: m.role, content: m.content || "", meta: m.created_at || nowTs(), images: Array.isArray(m.images) ? m.images : [] }));
+      state.messages = items.map(m => ({ role: m.role, content: m.content || "", meta: m.created_at || nowTs(), images: Array.isArray(m.images) ? m.images : [], sources: parseStoredMeta(m.meta).sources }));
       transcript.replaceChildren(intro);
-      for (const m of state.messages) addMsg(m.role, m.content, m.meta, m.images, { record: false });
+      for (const m of state.messages) addMsg(m.role, m.content, m.meta, m.images, { record: false, sources: m.sources || [] });
     } catch (e) { toast(e.message, "error"); }
   }
 
@@ -1062,7 +1093,7 @@ export async function render(root) {
     state.messages = msgs.slice(0, userIndex);
     transcript.replaceChildren(intro);
     for (const m of state.messages) {
-      addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false });
+      addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false, sources: m.sources || [] });
     }
     promptInput.value = String(userMsg.content || "");
     state.pendingImages = [];
@@ -1192,7 +1223,7 @@ export async function render(root) {
           transcript.appendChild(ui.box); pinBottom(true);
           const reader = resp.body.getReader();
           const decoder = new TextDecoder();
-          let buf = "", content = "", thinking = "", hadError = null, doneData = null, toolEvents = [];
+          let buf = "", content = "", thinking = "", hadError = null, doneData = null, toolEvents = [], sources = [];
           let generatedImages = [], imageProgress = null;
           while (true) {
             const { value, done } = await reader.read();
@@ -1267,6 +1298,7 @@ export async function render(root) {
               } else if (evt.type === "done") {
                 doneData = evt; content = evt.content || content; thinking = evt.thinking || thinking;
                 if (Array.isArray(evt.tools) && evt.tools.length) toolEvents = evt.tools;
+                if (Array.isArray(evt.sources)) sources = evt.sources;
                 for (const path of (evt.images || [])) {
                   if (path && !generatedImages.includes(path)) generatedImages.push(path);
                 }
@@ -1287,7 +1319,7 @@ export async function render(root) {
           const imageNode = renderImages(generatedImages);
           if (imageNode) ui.box.appendChild(imageNode);
           ui.meta.textContent = `${nowTs()}${truncNote}`;
-          state.messages.push({ role: "assistant", content: finalContent, meta: ui.meta.textContent, images: generatedImages.slice() });
+          state.messages.push({ role: "assistant", content: finalContent, meta: ui.meta.textContent, images: generatedImages.slice(), sources: sources.slice() });
           if (state.messages.length > 200) state.messages = state.messages.slice(-160);
           if (state.autoRead && !generatedImages.length) speakAnyText(finalContent);
           if (thinking && String(thinking).trim()) {
@@ -1301,6 +1333,8 @@ export async function render(root) {
           if (toolNode) ui.box.appendChild(toolNode);
           const statsNode = responseDetails(doneData);
           if (statsNode) ui.box.appendChild(statsNode);
+          const sourcesNode = renderSources(sources);
+          if (sourcesNode) ui.box.appendChild(sourcesNode);
           if (needsVaultUnlock(toolEvents)) {
             recoverVaultSave(toolEvents);
           }
@@ -1330,7 +1364,7 @@ export async function render(root) {
         const truncNote = (res?.truncated || res?.done_reason === "length") ? " · truncated (increase Context or Max reply tokens)" : "";
         try { pending?.remove(); } catch {}
         pending = null;
-        addMsg("assistant", content, `${nowTs()}${truncNote}`, resImages, { record: true });
+        addMsg("assistant", content, `${nowTs()}${truncNote}`, resImages, { record: true, sources: res?.sources || [] });
         if (state.autoRead && !resImages.length) speakAnyText(content);
         if (res?.thinking && String(res.thinking).trim()) {
           const details = h("details", { class: "small", style: { marginTop: "8px" } },

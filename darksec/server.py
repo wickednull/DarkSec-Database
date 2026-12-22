@@ -882,16 +882,41 @@ def history_add_message(d: Database, v, conversation_id, role: str, content: str
     if history_encrypted(d):
         row["content"] = v.encrypt(row["content"])
         row["images"] = v.encrypt(row["images"])
+        if row.get("meta"):
+            row["meta"] = v.encrypt(str(row["meta"]))
         row["encrypted"] = 1
     new_id = d.insert("assistant_messages", row)
     d.execute("UPDATE assistant_conversations SET updated_at=? WHERE id=?", (utcnow(), cid))
     return new_id
 
 
+def history_meta(result: dict | None) -> str:
+    """Pack non-secret reply metadata for one stored assistant message."""
+    result = result or {}
+    done_reason = str(result.get("done_reason") or "")
+    sources = result.get("sources") or []
+    if not sources:
+        return done_reason
+    try:
+        return json.dumps({"done_reason": done_reason, "sources": sources})
+    except Exception:
+        return done_reason
+
+
+def _decrypt_meta(v, raw) -> str:
+    text = str(raw or "")
+    if not text:
+        return text
+    try:
+        return v.decrypt(text)
+    except Exception:
+        return text  # legacy rows stored plaintext metadata
+
+
 def history_apply_encryption(d: Database, v, enabled: bool) -> None:
     """Migrate existing conversations/messages to or from vault encryption."""
     convs = d.query("SELECT id, title, encrypted FROM assistant_conversations")
-    msgs = d.query("SELECT id, content, images, encrypted FROM assistant_messages")
+    msgs = d.query("SELECT id, content, images, meta, encrypted FROM assistant_messages")
     if enabled:
         if not v.configured():
             raise ValueError("Set up the encrypted vault before enabling encrypted chat history.")
@@ -908,6 +933,7 @@ def history_apply_encryption(d: Database, v, enabled: bool) -> None:
             d.update("assistant_messages", row["id"], {
                 "content": v.encrypt(str(row["content"] or "")),
                 "images": v.encrypt(str(row["images"] or "[]")),
+                "meta": v.encrypt(str(row["meta"])) if row["meta"] else "",
                 "encrypted": 1,
             })
         d.audit("ASSISTANT_HISTORY_ENCRYPT", f"conversations={len(convs)} messages={len(msgs)}")
@@ -926,6 +952,7 @@ def history_apply_encryption(d: Database, v, enabled: bool) -> None:
         d.update("assistant_messages", row["id"], {
             "content": v.decrypt(str(row["content"] or "")),
             "images": v.decrypt(str(row["images"] or "[]")),
+            "meta": _decrypt_meta(v, row["meta"]),
             "encrypted": 0,
         })
     d.audit("ASSISTANT_HISTORY_DECRYPT", f"conversations={len(convs)} messages={len(msgs)}")
@@ -2939,6 +2966,140 @@ def _live_aircraft_merged(db: Database, limit: int = 400) -> list[dict]:
     return (local + base)[:limit]
 
 
+# ------------------------------------------------------- assistant field reads
+def ai_weather_status(d: Database) -> dict:
+    """Cached local weather snapshot for the assistant."""
+    try:
+        snap = local_weather_snapshot(d)
+    except Exception as exc:
+        return {"ok": False, "error": f"Weather unavailable: {str(exc)[:200]}"}
+    if not snap:
+        return {"ok": False,
+                "error": "No cached weather yet. Refresh feeds when online or log a manual observation."}
+    return {"ok": True, **snap}
+
+
+def ai_defcon_status() -> dict:
+    """Trimmed DEFCON picture for the assistant (cached where possible)."""
+    try:
+        from . import defcon
+        data = defcon.fetch()
+    except Exception as exc:
+        return {"ok": False, "error": f"DEFCON unavailable: {str(exc)[:200]}"}
+    commands = [c for c in (data.get("commands") or []) if isinstance(c, dict)]
+    return {
+        "ok": not bool(data.get("error")),
+        "level": data.get("level"),
+        "codename": data.get("codename"),
+        "readiness": data.get("readiness"),
+        "summary": str(data.get("summary") or "")[:600],
+        "driver": str(data.get("driver") or "")[:400],
+        "command_summary": data.get("command_summary"),
+        "top_commands": [{k: c.get(k) for k in ("name", "level", "category")}
+                         for c in commands[:8]],
+        "markets": (data.get("markets") or [])[:8],
+        "stale": data.get("stale"),
+        "cache_age_s": data.get("cache_age_s"),
+        "error": data.get("error"),
+    }
+
+
+def ai_trips_list(d: Database, status: str = "", limit: int = 15) -> dict:
+    """Trip plans with local check-in and return deadlines."""
+    try:
+        from . import trips
+        items = trips.trip_items(d)
+    except Exception as exc:
+        return {"ok": False, "error": f"Trips unavailable: {str(exc)[:200]}"}
+    want = str(status or "").strip().upper()
+    if want:
+        items = [i for i in items if str(i.get("status") or "").upper() == want]
+    keep = ("id", "name", "status", "alert", "alert_level", "departure_at", "return_at",
+            "next_checkin_at", "minutes_to_checkin", "minutes_overdue",
+            "return_minutes_overdue", "checkin_interval_min", "party_size",
+            "start_waypoint_name", "end_waypoint_name")
+    rows = [{k: i.get(k) for k in keep if k in i} for i in items]
+    try:
+        cap = max(1, min(int(limit or 15), 50))
+    except (TypeError, ValueError):
+        cap = 15
+    return {"ok": True, "count": len(items), "items": rows[:cap]}
+
+
+def ai_low_stock(d: Database, limit: int = 20) -> dict:
+    """Inventory at or below its minimum quantity."""
+    try:
+        cap = max(1, min(int(limit or 20), 100))
+    except (TypeError, ValueError):
+        cap = 20
+    rows = [dict(r) for r in d.query(
+        "SELECT id,name,qty,unit,min_qty,category,location,expires FROM inventory "
+        "WHERE min_qty > 0 AND qty <= min_qty ORDER BY (qty-min_qty), name LIMIT ?", (cap,))]
+    return {"ok": True, "count": len(rows), "items": rows}
+
+
+def ai_due_tasks(d: Database, days: Any = None, limit: int = 25) -> dict:
+    """Open tasks with due dates, soonest first, flagged when overdue."""
+    now = datetime.now()
+    rows = [dict(r) for r in d.query(
+        "SELECT id,title,priority,due,category,recurrence FROM tasks "
+        "WHERE done=0 AND due IS NOT NULL AND due != '' ORDER BY due ASC LIMIT 500")]
+    horizon = None
+    if days not in (None, ""):
+        try:
+            horizon = float(days)
+        except (TypeError, ValueError):
+            horizon = None
+    try:
+        cap = max(1, min(int(limit or 25), 100))
+    except (TypeError, ValueError):
+        cap = 25
+    out = []
+    for row in rows:
+        due = _parse_due(row.get("due"))
+        if due is None:
+            continue
+        left = (due - now).total_seconds() / 86400.0
+        if horizon is not None and left > horizon:
+            continue
+        row["overdue"] = left < 0
+        row["days_until"] = round(left, 1)
+        out.append(row)
+        if len(out) >= cap:
+            break
+    return {"ok": True, "count": len(out), "items": out}
+
+
+def ai_vault_notes_search(d: Database, v, query: str, limit: int = 10) -> dict:
+    """Search decrypted vault notes; requires an unlocked vault."""
+    q = str(query or "").strip()
+    if not q:
+        return {"ok": False, "error": "query is required"}
+    notes = _vault_note_records(d, v)
+    needle = q.lower()
+    hits = []
+    for note in notes:
+        title = str(note.get("title") or "")
+        body = str(note.get("body") or "")
+        tags = str(note.get("tags") or "")
+        hay = f"{title}\n{tags}\n{body}".lower()
+        pos = hay.find(needle)
+        if pos < 0:
+            continue
+        start = max(0, pos - 80)
+        end = min(len(hay), pos + len(needle) + 160)
+        hits.append({
+            "id": note.get("id"), "title": title, "tags": tags,
+            "updated": note.get("updated"),
+            "snippet": hay[start:end].replace("\n", " ").strip(),
+        })
+    try:
+        cap = max(1, min(int(limit or 10), 50))
+    except (TypeError, ValueError):
+        cap = 10
+    return {"ok": True, "query": q, "count": len(hits), "notes": hits[:cap]}
+
+
 def create_app(port: int = 0, token: str | None = None, open_browser: bool = False,
                handshake: bool = False, no_index: bool = False,
                lan: bool = False, lan_ip: str | None = None,
@@ -3582,6 +3743,19 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                     return assistant_live_status_compact(d, v)
                 if name == "get_sitrep":
                     return ai_sitrep(d, v, args.get("max_chars") or 6000)
+                if name == "get_weather":
+                    return ai_weather_status(d)
+                if name == "get_defcon":
+                    return ai_defcon_status()
+                if name == "list_trips":
+                    return ai_trips_list(d, args.get("status") or "", args.get("limit") or 15)
+                if name == "list_low_stock":
+                    return ai_low_stock(d, args.get("limit") or 20)
+                if name == "list_due_tasks":
+                    return ai_due_tasks(d, args.get("days"))
+                if name == "search_vault_notes":
+                    return ai_vault_notes_search(d, v, args.get("query") or "",
+                                                 args.get("limit") or 10)
                 if name == "save_sitrep":
                     return ai_sitrep_save(d, v, args.get("note") or "")
                 if name == "get_library_document":
@@ -3967,7 +4141,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                                         result.get("content") or "",
                                         json.dumps(result.get("images") or []),
                                         result.get("model") or "",
-                                        result.get("done_reason") or "")
+                                        history_meta(result))
                 except Exception:
                     pass
             d.audit("ASSISTANT_OK", json.dumps({"model": result.get("model"), "chars": len(result.get("content") or ""), "mode": mode}), request.client.host if request.client else "")
@@ -4062,7 +4236,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                                                     final_content or "",
                                                     json.dumps(final_images),
                                                     final_model or "",
-                                                    chunk.get("done_reason") or "")
+                                                    history_meta(chunk))
                             except Exception:
                                 pass
             except Exception as e:
@@ -4155,6 +4329,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 except Exception:
                     item["content"] = "[message could not be decrypted]"
                     item["images"] = "[]"
+                item["meta"] = _decrypt_meta(v, item.get("meta"))
             try:
                 item["images"] = json.loads(item.get("images") or "[]")
             except Exception:

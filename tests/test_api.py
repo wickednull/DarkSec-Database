@@ -6,6 +6,7 @@ to pin the contract the UI depends on while the backend is refactored.
 """
 from __future__ import annotations
 
+import json
 import uuid
 
 from fastapi.testclient import TestClient
@@ -1575,15 +1576,19 @@ def test_encrypted_chat_history_roundtrip(client):
 
     v = Vault(db)
     v.unlock("correct horse battery")
-    mid = srv.history_add_message(db, v, cid, "user", "sensitive route", "[]", "test-model")
-    raw_msg = db.one("SELECT content, encrypted FROM assistant_messages WHERE id=?", (mid,))
+    meta = srv.history_meta({"done_reason": "stop", "sources": [
+        {"id": 1, "name": "WATER MANUAL.pdf", "page": 2}]})
+    mid = srv.history_add_message(db, v, cid, "user", "sensitive route", "[]", "test-model", meta)
+    raw_msg = db.one("SELECT content, meta, encrypted FROM assistant_messages WHERE id=?", (mid,))
     assert raw_msg["encrypted"] == 1 and "sensitive route" not in raw_msg["content"]
+    assert "WATER MANUAL" not in raw_msg["meta"]
 
     listed = client.get("/api/assistant/conversations").json()
     assert listed["encrypted"] is True
     assert any(i["id"] == cid and i["title"] == "secret planning" for i in listed["items"])
     msgs = client.get(f"/api/assistant/conversations/{cid}/messages").json()
     assert msgs["items"][0]["content"] == "sensitive route"
+    assert json.loads(msgs["items"][0]["meta"])["sources"][0]["name"] == "WATER MANUAL.pdf"
 
     renamed = client.patch(f"/api/assistant/conversations/{cid}", json={"title": "renamed secret"})
     assert renamed.json()["title"] == "renamed secret"
@@ -1600,8 +1605,9 @@ def test_encrypted_chat_history_roundtrip(client):
     assert r.status_code == 200, r.text
     raw = db.one("SELECT title, encrypted FROM assistant_conversations WHERE id=?", (cid,))
     assert raw["encrypted"] == 0 and raw["title"] == "renamed secret"
-    raw_msg = db.one("SELECT content, encrypted FROM assistant_messages WHERE id=?", (mid,))
+    raw_msg = db.one("SELECT content, meta, encrypted FROM assistant_messages WHERE id=?", (mid,))
     assert raw_msg["encrypted"] == 0 and raw_msg["content"] == "sensitive route"
+    assert "WATER MANUAL" in raw_msg["meta"]
 
     client.post("/api/vault/lock")
     denied = client.put("/api/settings", json={"assistant_history_encrypted": True})

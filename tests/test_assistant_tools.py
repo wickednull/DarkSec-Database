@@ -32,6 +32,8 @@ def test_tool_specs_shape():
         "read_water_log", "log_water_test", "list_calculators", "calculate",
         "convert_coordinates", "distance_bearing", "list_waypoints", "create_waypoint",
         "save_log_entry", "save_note",
+        "get_weather", "get_defcon", "list_trips", "list_low_stock", "list_due_tasks",
+        "search_vault_notes",
     }
     for spec in assistant.tool_specs():
         assert spec["type"] == "function"
@@ -466,11 +468,11 @@ def test_tool_selection_is_intent_scoped():
         base, "save a note titled water plan", lambda name, args: {})}
     assert "save_note" in note_names
     assert "query_inventory" not in note_names
-    assert len(note_names) <= 5
+    assert len(note_names) <= 6
 
     task_names = {s["function"]["name"] for s in assistant._tools_for_turn(
         base, "what tasks are open", lambda name, args: {})}
-    assert task_names == {"list_tasks", "create_task", "complete_task", "update_task", "discover_tools"}
+    assert task_names == {"list_tasks", "create_task", "complete_task", "update_task", "list_due_tasks", "discover_tools"}
 
     file_names = {s["function"]["name"] for s in assistant._tools_for_turn(
         {**base, "system_tools": True}, "read the file notes.txt", lambda name, args: {})}
@@ -782,3 +784,118 @@ def test_discover_expands_payload_and_respects_caps(tmpdb):
     assistant._discover_and_expand(cfg, {"query": "tasks"}, payload, budget)
     blocked = assistant._discover_and_expand(cfg, {"query": "tasks"}, payload, budget)
     assert blocked["ok"] is False
+
+
+# ---------------------------------------------------------------- sources
+def test_library_context_reports_cited_sources_with_pages(tmpdb):
+    text = ("page one about shelter\n\f"
+            "page two about water filters and storage\n\f"
+            "page three about water treatment")
+    doc_id = _add_doc(tmpdb, "WATER MANUAL.pdf", text)
+    tmpdb.fts_upsert(doc_id, "WATER MANUAL.pdf", "/tmp/WATER MANUAL.pdf", "MANUALS", text)
+
+    sources = []
+    out = assistant._library_context(tmpdb, "water filters and storage manual",
+                                     sources_out=sources)
+    assert "WATER MANUAL.pdf" in out
+    assert sources
+    assert sources[0]["id"] == doc_id
+    assert sources[0]["name"] == "WATER MANUAL.pdf"
+    assert sources[0]["page"] == 2
+
+
+def test_build_messages_fills_source_metadata(tmpdb):
+    text = "water filters and storage on page one\n\fwater filters and storage on page two"
+    doc_id = _add_doc(tmpdb, "FILTER GUIDE.pdf", text)
+    tmpdb.fts_upsert(doc_id, "FILTER GUIDE.pdf", "/tmp/FILTER GUIDE.pdf", "MANUALS", text)
+
+    meta = {}
+    msgs = assistant.build_messages(tmpdb, "according to the filter manual, which filter should i use?",
+                                    meta=meta)
+    assert msgs and meta["sources"]
+    assert meta["sources"][0]["id"] == doc_id
+
+
+def test_history_meta_packs_sources():
+    packed = server.history_meta({"done_reason": "stop", "sources": [{"id": 1, "name": "A.pdf"}]})
+    assert json.loads(packed) == {"done_reason": "stop", "sources": [{"id": 1, "name": "A.pdf"}]}
+    assert server.history_meta({"done_reason": "length"}) == "length"
+    assert server.history_meta({}) == ""
+
+
+# ------------------------------------------------------------ field tools
+def test_tool_selection_includes_field_reads(tmpdb):
+    cfg = assistant._settings(tmpdb)
+
+    def names(query):
+        return {s["function"]["name"] for s in
+                assistant._tools_for_turn(cfg, query, lambda n, a: {})}
+
+    assert "get_weather" in names("what's the weather forecast")
+    assert "get_defcon" in names("what is the defcon threat level")
+    assert "list_trips" in names("any trip check-in due")
+    assert "list_low_stock" in names("what's running low in stock")
+
+
+def test_low_stock_and_due_tasks(tmpdb):
+    tmpdb.insert("inventory", {"name": "WATER FILTER", "qty": 1, "unit": "ea",
+                               "min_qty": 3, "category": "WATER"})
+    tmpdb.insert("inventory", {"name": "ROPE", "qty": 10, "unit": "m",
+                               "min_qty": 2, "category": "GEAR"})
+    low = server.ai_low_stock(tmpdb)
+    assert low["count"] == 1 and low["items"][0]["name"] == "WATER FILTER"
+
+    stamp = "2026-01-01T00:00:00+00:00"
+    tmpdb.insert("tasks", {"ts": stamp, "title": "OLD", "due": "2020-01-01", "done": 0})
+    tmpdb.insert("tasks", {"ts": stamp, "title": "FUTURE", "due": "2999-01-01", "done": 0})
+    tmpdb.insert("tasks", {"ts": stamp, "title": "DONE", "due": "2020-01-01", "done": 1})
+    due = server.ai_due_tasks(tmpdb)
+    names = [t["title"] for t in due["items"]]
+    assert names[0] == "OLD" and due["items"][0]["overdue"] is True
+    assert "DONE" not in names
+    assert [t["title"] for t in server.ai_due_tasks(tmpdb, days=1)["items"]] == ["OLD"]
+
+
+def test_trips_tool_reads_local_plans(tmpdb):
+    tmpdb.insert("trip_plans", {
+        "name": "RIDGE RUN", "departure_at": "2026-01-01T08:00:00+00:00",
+        "return_at": "2026-01-02T08:00:00+00:00",
+        "created": "2026-01-01T00:00:00+00:00", "status": "PLANNED",
+    })
+    out = server.ai_trips_list(tmpdb)
+    assert out["count"] == 1 and out["items"][0]["name"] == "RIDGE RUN"
+    assert server.ai_trips_list(tmpdb, status="ACTIVE")["count"] == 0
+
+
+def test_vault_notes_search_requires_unlock(tmpdb):
+    vault = Vault(tmpdb)
+    vault.setup("correct horse battery staple")
+    server.ai_note_save(tmpdb, vault, "Water Plan", "Boil water for one minute.", "water")
+    hits = server.ai_vault_notes_search(tmpdb, vault, "boil")
+    assert hits["count"] == 1 and hits["notes"][0]["title"] == "Water Plan"
+    assert "minute" in hits["notes"][0]["snippet"]
+    vault.lock()
+    with pytest.raises(ValueError, match="Vault is locked"):
+        server.ai_vault_notes_search(tmpdb, vault, "boil")
+
+
+def test_weather_tool_uses_cached_snapshot(tmpdb, monkeypatch):
+    monkeypatch.setattr(server, "local_weather_snapshot",
+                        lambda db: {"temp_c": 12.5, "condition": "rain"})
+    out = server.ai_weather_status(tmpdb)
+    assert out["ok"] and out["temp_c"] == 12.5
+    monkeypatch.setattr(server, "local_weather_snapshot", lambda db: None)
+    assert server.ai_weather_status(tmpdb)["ok"] is False
+
+
+def test_defcon_tool_trims_payload(monkeypatch):
+    from darksec import defcon
+    monkeypatch.setattr(defcon, "fetch", lambda force=False: {
+        "level": 4, "codename": "X", "readiness": "r", "summary": "s", "driver": "",
+        "commands": [{"name": "c1", "level": 4, "category": "x"}],
+        "markets": [], "error": None, "stale": False, "cache_age_s": 0,
+        "command_summary": {"total": 1},
+    })
+    out = server.ai_defcon_status()
+    assert out["ok"] and out["level"] == 4
+    assert out["top_commands"][0]["name"] == "c1"

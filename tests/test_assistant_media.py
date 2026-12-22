@@ -361,3 +361,44 @@ def test_assistant_rewind_removes_last_turn(client):
         assert items == []
     finally:
         client.delete(f"/api/assistant/conversations/{cid}")
+
+
+def test_chat_request_ocrs_images_for_text_only_models(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    try:
+        monkeypatch.setattr(assistant, "model_capabilities",
+                            lambda db, model=None: {"ok": True, "vision": False})
+        monkeypatch.setattr(assistant, "_ocr_image",
+                            lambda path, max_chars=2000: "VALVE PRESSURE 120 PSI")
+        _, _, payload, meta = assistant._chat_request(
+            db, "what does the gauge read?", model="test-model", images=["/tmp/gauge.png"])
+        assert meta.get("ocr_used") is True
+        system_text = "\n".join(m["content"] for m in payload["messages"] if m["role"] == "system")
+        assert "VALVE PRESSURE 120 PSI" in system_text
+        assert "images" not in payload["messages"][-1]
+    finally:
+        db.close()
+
+
+def test_chat_request_keeps_images_for_vision_models(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    try:
+        monkeypatch.setattr(assistant, "model_capabilities",
+                            lambda db, model=None: {"ok": True, "vision": True})
+        calls = []
+        monkeypatch.setattr(assistant, "ocr_images", lambda paths: calls.append(paths) or "")
+        monkeypatch.setattr(assistant, "_to_base64_image", lambda value: "b64")
+        _, _, payload, meta = assistant._chat_request(
+            db, "describe this", model="test-model", images=["/tmp/photo.png"])
+        assert calls == []
+        assert payload["messages"][-1]["images"] == ["b64"]
+        assert not meta.get("ocr_used")
+    finally:
+        db.close()
+
+
+def test_ocr_images_skips_unreadable(monkeypatch):
+    monkeypatch.setattr(assistant, "_ocr_image",
+                        lambda path, max_chars=2000: "" if "bad" in path else "TEXT")
+    assert assistant.ocr_images(["/tmp/good.png", "/tmp/bad.png"]) == "[image 1]\nTEXT"
+    assert assistant.ocr_images([]) == ""

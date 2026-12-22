@@ -796,6 +796,49 @@ def save_image(data: str) -> str | None:
         return None
 
 
+_OCR_MAX_CHARS = 4000
+
+
+def _ocr_image(path: str, max_chars: int = 2000) -> str:
+    """Read text from one image with the local tesseract binary. Never raises."""
+    exe = shutil.which("tesseract")
+    if not exe or not path:
+        return ""
+    p = Path(str(path))
+    if not p.is_file():
+        return ""
+    try:
+        proc = subprocess.run([exe, str(p), "stdout", "--psm", "3"],
+                              capture_output=True, timeout=25, check=False)
+    except Exception:
+        return ""
+    text = proc.stdout.decode("utf-8", errors="ignore").strip()
+    return text[:max_chars]
+
+
+def ocr_images(paths: list | None) -> str:
+    """OCR attached images locally and return one labelled text block."""
+    chunks: list[str] = []
+    used = 0
+    for item in (paths or []):
+        value = str(item or "")
+        if not value:
+            continue
+        if value.startswith("data:"):
+            value = save_image(value) or ""
+        text = _ocr_image(value)
+        if not text:
+            continue
+        block = f"[image {len(chunks) + 1}]\n{text}"
+        if used + len(block) > _OCR_MAX_CHARS:
+            block = block[: max(0, _OCR_MAX_CHARS - used)]
+        chunks.append(block)
+        used += len(block)
+        if used >= _OCR_MAX_CHARS:
+            break
+    return "\n\n".join(chunks)
+
+
 def _to_base64_image(value: Any) -> str | None:
     """Convert a path/data-URL/raw-base64 value into raw base64 for Ollama."""
     if not value or not isinstance(value, str):
@@ -1017,10 +1060,41 @@ def _wants_library_context(query: str) -> bool:
     return bool(_LIBRARY_HINTS.search(text))
 
 
-def _library_context(db: Database, query: str, limit: int = 4, max_chars: int = 3000) -> str:
+def _snippet_page(db: Database, doc_id: Any, snippet: str) -> int | None:
+    """Best-effort page number for a search snippet in the stored document text."""
+    raw = str(snippet or "")
+    if not raw or doc_id is None:
+        return None
+    # FTS snippets wrap matched terms in [[[...]]]; use the first match so the
+    # page is the one that actually matched, not wherever the window starts.
+    marked = re.search(r"\[\[\[(.+?)\]\]\]", raw, re.DOTALL)
+    if marked:
+        needle = marked.group(1).strip()
+    else:
+        parts = [p.strip() for p in raw.split(" … ")]
+        needle = next((p for p in parts if len(p) >= 12), parts[0] if parts else "")
+    if not needle:
+        return None
+    try:
+        row = db.one("SELECT text FROM library_docs WHERE id=?", (doc_id,))
+    except Exception:
+        row = None
+    text = str(row["text"] or "") if row else ""
+    if not text:
+        return None
+    idx = text.find(needle[:80])
+    if idx < 0:
+        return None
+    return _library.page_number(text, idx)
+
+
+def _library_context(db: Database, query: str, limit: int = 4, max_chars: int = 3000,
+                     sources_out: list[dict] | None = None) -> str:
     """Retrieve a few relevant snippets from the indexed document library.
 
     Best-effort: returns "" on empty index, bad query or any error. Never raises.
+    When ``sources_out`` is given it receives the cited documents so the UI can
+    show what an answer was grounded in.
     """
     q = (query or "").strip()
     if not q:
@@ -1062,7 +1136,8 @@ def _library_context(db: Database, query: str, limit: int = 4, max_chars: int = 
             continue
         name = str(h.get("name") or "").strip()
         category = str(h.get("category") or "").strip()
-        snippet = str(h.get("snippet") or "").strip().replace("[[[", "").replace("]]]", "")
+        raw_snippet = str(h.get("snippet") or "").strip()
+        snippet = raw_snippet.replace("[[[", "").replace("]]]", "")
         if not snippet:
             # Fall back to stored indexed text, then to a quick on-the-fly
             # extraction (helps PDFs that exist but aren't deep-indexed yet).
@@ -1092,15 +1167,22 @@ def _library_context(db: Database, query: str, limit: int = 4, max_chars: int = 
             continue
         head = f"[{name}" + (f" — {category}" if category else "") + "]"
         block = f"{head}\n{snippet}"
+        source = {"id": h.get("id"), "name": name, "category": category,
+                  "snippet": snippet[:400],
+                  "page": _snippet_page(db, h.get("id"), raw_snippet)}
         if used + len(block) > max_chars:
             if not chunks:
                 # Allow at least one (truncated) chunk.
                 block = block[:max_chars]
                 chunks.append(block)
                 used = len(block)
+                if sources_out is not None:
+                    sources_out.append(source)
             break
         chunks.append(block)
         used += len(block)
+        if sources_out is not None:
+            sources_out.append(source)
     if not chunks and not unreadable:
         return ""
     parts = list(chunks)
@@ -1221,11 +1303,14 @@ def vault_direct_read_intent(query: str) -> bool:
             and not _VAULT_ANALYZE.search(str(query or "")))
 
 
-_TASK_HINTS = re.compile(r"\b(tasks?|to-?do|remind|due date|priority)\b", re.I)
-_INVENTORY_HINTS = re.compile(r"\b(inventory|stock|supplies|supply|qty|quantity|restock|expir\w*)\b", re.I)
+_TASK_HINTS = re.compile(r"\b(tasks?|to-?do|remind|due date|priority|due|overdue)\b", re.I)
+_INVENTORY_HINTS = re.compile(r"\b(inventory|stock|supplies|supply|qty|quantity|restock|expir\w*|running low|low stock|out of stock|short on|reorder)\b", re.I)
 _INCIDENT_HINTS = re.compile(r"\b(incidents?|security event|report an incident|resolve .*incident)\b", re.I)
 _CHECKLIST_HINTS = re.compile(r"\b(checklists?|check list|kits?|gear list)\b", re.I)
 _WATER_HINTS = re.compile(r"\b(water test|water log|chlorine|turbidity|potable|water quality)\b", re.I)
+_WEATHER_HINTS = re.compile(r"\b(weather|forecast|temperature|how hot|how cold|wind|rain|snow|storm|humidity|aqi|air quality)\b", re.I)
+_DEFCON_HINTS = re.compile(r"\b(defcon|threat level|alert level|readiness level|market signals?)\b", re.I)
+_TRIP_HINTS = re.compile(r"\b(trips?|check-?in|patrol|convoy|travel plan|going out|return time)\b", re.I)
 _LOG_HINTS = re.compile(r"\b(mission log|journal|log entr(?:y|ies)|what did i (?:log|record)|log (?:this|that|it)|record (?:this|that|it))\b", re.I)
 _LIBRARY_HINTS = re.compile(r"\b(manuals?|documents?|pdfs?|books?|guides?|handbooks?|library|field manual)\b", re.I)
 _SITREP_HINTS = re.compile(
@@ -1246,9 +1331,10 @@ _NAV_HINTS = re.compile(
     r"current position|grid reference)\b", re.I)
 
 _TOOL_GROUPS = {
-    "vault": {"list_vault_notes", "get_vault_note", "edit_vault_note", "save_note"},
-    "tasks": {"list_tasks", "create_task", "complete_task", "update_task"},
-    "inventory": {"query_inventory", "adjust_inventory", "delete_inventory"},
+    "vault": {"list_vault_notes", "get_vault_note", "edit_vault_note", "save_note",
+              "search_vault_notes"},
+    "tasks": {"list_tasks", "create_task", "complete_task", "update_task", "list_due_tasks"},
+    "inventory": {"query_inventory", "adjust_inventory", "delete_inventory", "list_low_stock"},
     "incidents": {"create_incident", "resolve_incident", "list_incidents", "update_incident"},
     "checklists": {"read_checklist", "update_checklist", "reset_checklist"},
     "water": {"read_water_log", "log_water_test"},
@@ -1256,6 +1342,9 @@ _TOOL_GROUPS = {
     "library": {"get_library_document", "search_library"},
     "live": {"get_live_status"},
     "sitrep": {"get_sitrep", "save_sitrep"},
+    "weather": {"get_weather"},
+    "defcon": {"get_defcon"},
+    "trips": {"list_trips"},
     "system": {"list_system_directory", "read_system_file", "write_system_file"},
     "calc": {"list_calculators", "calculate"},
     "nav": {"convert_coordinates", "distance_bearing", "list_waypoints", "create_waypoint"},
@@ -1279,6 +1368,12 @@ def select_tool_names(cfg: dict, prompt: str) -> set[str] | None:
         selected |= _TOOL_GROUPS["checklists"]
     if _WATER_HINTS.search(text):
         selected |= _TOOL_GROUPS["water"]
+    if _WEATHER_HINTS.search(text):
+        selected |= _TOOL_GROUPS["weather"]
+    if _DEFCON_HINTS.search(text):
+        selected |= _TOOL_GROUPS["defcon"]
+    if _TRIP_HINTS.search(text):
+        selected |= _TOOL_GROUPS["trips"]
     if _LOG_HINTS.search(text):
         selected |= _TOOL_GROUPS["log"]
     if _LIBRARY_HINTS.search(text):
@@ -1367,7 +1462,7 @@ def _wants_time_context(query: str) -> bool:
     return bool(_TIME_HINTS.search(str(query or "")))
 
 
-def build_messages(db: Database, user_text: str, history: list[dict] | None = None, context: Any = None, images: list | None = None, include_tools: bool | None = None, max_chars: int | None = None, max_messages: int | None = None) -> list[dict]:
+def build_messages(db: Database, user_text: str, history: list[dict] | None = None, context: Any = None, images: list | None = None, include_tools: bool | None = None, max_chars: int | None = None, max_messages: int | None = None, meta: dict | None = None, extra_context: str = "") -> list[dict]:
     cfg = _settings(db)
     if include_tools is None:
         include_tools = bool(cfg.get("tools", True))
@@ -1461,12 +1556,17 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
     context_parts: list[str] = []
     if _wants_time_context(user_text):
         context_parts.append(f"Current UTC time: {utcnow()}.")
+    if extra_context:
+        context_parts.append(extra_context)
     ctx = _safe_context(context)
     if ctx:
         context_parts.append("Application context (may be partial/cached; do not treat as live sensor truth):\n" + ctx)
     lib_ctx = ""
     if cfg.get("library_context", True) and _wants_library_context(user_text):
-        lib_ctx = _library_context(db, user_text)
+        sources: list[dict] = []
+        lib_ctx = _library_context(db, user_text, sources_out=sources)
+        if sources and isinstance(meta, dict):
+            meta["sources"] = sources
     if lib_ctx:
         context_parts.append(lib_ctx + "\nWhen you use the retrieved library passages above, cite the document name(s) you relied on.")
     if context_parts:
@@ -1488,6 +1588,84 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
         user_msg["images"] = b64s
     msgs.append(user_msg)
     return msgs
+
+
+# Read-only field tools. Each wraps an existing server data source, so the
+# assistant can act on more of the console without adding write paths.
+_FIELD_TOOL_SPECS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Cached local weather and 3-day forecast at the configured position, with data age.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_defcon",
+            "description": "Current DEFCON level, readiness, commands and market signals from the cached public threat picture.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_trips",
+            "description": "Trip plans with status, check-in deadlines and overdue alerts.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "description": "Filter: ACTIVE, PLANNED, FINISHED or CANCELLED."},
+                    "limit": {"type": "integer"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_low_stock",
+            "description": "Inventory items at or below their minimum quantity, most short first.",
+            "parameters": {
+                "type": "object",
+                "properties": {"limit": {"type": "integer"}},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_due_tasks",
+            "description": "Open tasks that have a due date, soonest first, with overdue flags.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "days": {"type": "integer", "description": "Only tasks due within this many days (overdue always included)."},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_vault_notes",
+            "description": "Search the encrypted vault notes by text. Requires an unlocked vault.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+]
 
 
 def tool_specs(cfg: dict | None = None) -> list[dict]:
@@ -2225,7 +2403,7 @@ def tool_specs(cfg: dict | None = None) -> list[dict]:
                 },
             },
         ])
-    return specs
+    return specs + _FIELD_TOOL_SPECS
 
 
 # ------------------------------------------------------------ tool discovery
@@ -2437,10 +2615,31 @@ def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, 
     # the answer need the rest of the window.
     history_chars = max(1200, min(14000, int(num_ctx * 2.6)))
     history_messages = 8 if num_ctx < 8192 else 16
+    meta: dict = {}
+    extra_context = ""
+    if images:
+        caps = model_capabilities(db, use_model)
+        if not caps.get("vision"):
+            ocr_text = ocr_images(images)
+            # A text-only model cannot consume image payloads at all.
+            images = []
+            if ocr_text:
+                meta["ocr_used"] = True
+                extra_context = (
+                    "[Text read locally with OCR from the operator's attached image(s); "
+                    "the selected model cannot see images]\n" + ocr_text
+                )
+            else:
+                extra_context = (
+                    "[The operator attached image(s), but the selected model cannot see "
+                    "images and local OCR produced no text. Ask them to paste the text or "
+                    "choose a vision model.]"
+                )
     messages = build_messages(db, prompt, history=history, context=context,
                               images=images, include_tools=bool(tools),
                               max_chars=history_chars,
-                              max_messages=history_messages)
+                              max_messages=history_messages, meta=meta,
+                              extra_context=extra_context)
     payload = {
         "model": use_model,
         "messages": messages,
@@ -2451,14 +2650,14 @@ def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, 
     }
     if tools and cfg.get("tools", True):
         payload["tools"] = tools
-    return cfg, use_model, payload
+    return cfg, use_model, payload, meta
 
 
 def chat(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, images: list | None = None, tool_executor=None, interactive_confirm: bool = False) -> dict:
     cfg = _settings(db)
     tools = _tools_for_turn(cfg, prompt, tool_executor)
     use_tools = bool(tools)
-    cfg, use_model, payload = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=False, images=images, tools=tools)
+    cfg, use_model, payload, meta = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=False, images=images, tools=tools)
 
     messages = payload["messages"]
     tool_events: list[dict] = []
@@ -2537,6 +2736,8 @@ def chat(db: Database, prompt: str, history: list[dict] | None = None, context: 
         "prompt_eval_count": data.get("prompt_eval_count") if isinstance(data, dict) else None,
         "prompt_eval_duration": data.get("prompt_eval_duration") if isinstance(data, dict) else None,
         "tools": tool_events,
+        "sources": meta.get("sources") or [],
+        "ocr_used": bool(meta.get("ocr_used")),
         "created_at": utcnow(),
     }
 
@@ -2546,7 +2747,7 @@ def chat_stream(db: Database, prompt: str, history: list[dict] | None = None, co
     cfg = _settings(db)
     tools = _tools_for_turn(cfg, prompt, tool_executor)
     use_tools = bool(tools)
-    cfg, use_model, payload = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=True, images=images, tools=tools)
+    cfg, use_model, payload, meta = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=True, images=images, tools=tools)
     messages = payload["messages"]
     tool_events: list[dict] = []
     budget: dict = {}
@@ -2662,10 +2863,12 @@ def chat_stream(db: Database, prompt: str, history: list[dict] | None = None, co
                 "prompt_eval_count": done_data.get("prompt_eval_count"),
                 "prompt_eval_duration": done_data.get("prompt_eval_duration"),
                 "tools": tool_events,
+                "sources": meta.get("sources") or [],
+                "ocr_used": bool(meta.get("ocr_used")),
                 "created_at": utcnow(),
             }
             return
         # fell through the loop without a final answer
-        yield {"type": "done", "ok": True, "model": final_model, "content": "", "thinking": "", "thinking_present": False, "tools": tool_events, "created_at": utcnow()}
+        yield {"type": "done", "ok": True, "model": final_model, "content": "", "thinking": "", "thinking_present": False, "tools": tool_events, "sources": meta.get("sources") or [], "created_at": utcnow()}
     except Exception as e:
         yield {"type": "error", "error": f"{type(e).__name__}: {str(e)[:400]}", "model": final_model}
