@@ -5,7 +5,7 @@
  * launch token. The token is exchanged for an HttpOnly cookie by the server
  * and disappears from the address bar. No remote content is ever loaded.
  */
-const { app, BrowserWindow, Menu, ipcMain, shell, dialog } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, shell, dialog, session } = require("electron");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const path = require("path");
@@ -285,8 +285,31 @@ ipcMain.handle("darksec:pick-path", async (event, kind) => {
   }
 });
 
+function configurePermissions() {
+  // Camera/microphone access is only granted to the local console origin.
+  // Everything else is denied: no remote page is ever loaded by this shell.
+  const isLocal = (value) => {
+    try {
+      const url = new URL(String(value || ""));
+      return url.protocol === "http:" &&
+        ["127.0.0.1", "localhost", "::1", "[::1]"].includes(url.hostname);
+    } catch {
+      return false;
+    }
+  };
+  const ses = session.defaultSession;
+  ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const origin = details && details.requestingUrl ? details.requestingUrl : webContents.getURL();
+    callback(permission === "media" && isLocal(origin));
+  });
+  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    return permission === "media" && isLocal(requestingOrigin);
+  });
+}
+
 app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
+  configurePermissions();
   try {
     const { port, token } = await launchBackend();
     createWindow(port, token);
