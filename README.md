@@ -1,5 +1,6 @@
 # DarkSec NIGHTWATCH
 
+[![Version](https://img.shields.io/github/package-json/v/wickednull/DarkSec-Database?color=5dff8f&label=version)](https://github.com/wickednull/DarkSec-Database/releases)
 ![License](https://img.shields.io/badge/license-ISC-blue)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Electron](https://img.shields.io/badge/electron-38-47848F?logo=electron&logoColor=white)
