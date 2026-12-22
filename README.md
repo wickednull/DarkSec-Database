@@ -6,6 +6,7 @@
 ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)
 ![Offline First](https://img.shields.io/badge/offline-first-2ea44f)
 ![Local Only](https://img.shields.io/badge/local--only-127.0.0.1-111827)
+[![Live Site](https://img.shields.io/badge/LIVE_SITE-wickednull.github.io-5dff8f?logo=github&logoColor=black)](https://wickednull.github.io/DarkSec-Database/)
 
 <img width="1408" height="768" alt="DarkSec NIGHTWATCH" src="https://github.com/user-attachments/assets/f85d3ea1-0a1c-4673-ac2e-d6edaa46189d" />
 
