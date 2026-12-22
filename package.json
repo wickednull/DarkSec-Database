@@ -1,7 +1,7 @@
 {
   "name": "darksec-nightwatch",
-  "version": "2.3.6",
-  "description": "NightWatch — offline-first survival field console with document library, SDR, navigation and medical tools.",
+  "version": "2.4.0",
+  "description": "NightWatch \u2014 offline-first survival field console with document library, SDR, navigation and medical tools.",
   "main": "main.js",
   "private": true,
   "scripts": {
