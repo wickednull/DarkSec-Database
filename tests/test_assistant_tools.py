@@ -34,6 +34,8 @@ def test_tool_specs_shape():
         "save_log_entry", "save_note",
         "get_weather", "get_defcon", "list_trips", "list_low_stock", "list_due_tasks",
         "search_vault_notes", "remember_fact", "get_almanac",
+        "read_power_log", "log_power_entry", "get_cbrn_status", "nearby_events",
+        "start_trip", "check_in_trip", "finish_trip",
     }
     for spec in assistant.tool_specs():
         assert spec["type"] == "function"
@@ -1011,3 +1013,80 @@ def test_almanac_tool_is_selected_and_computed(tmpdb):
     assert out["ok"] is True
     assert out["sun"].get("next_set") or out["sun"].get("next_rise")
     assert out["moon"].get("phase_name")
+
+
+# ------------------------------------------------------------ field actions
+def test_power_log_tools(tmpdb):
+    out = server.ai_power_log_entry(tmpdb, battery_pct=82, solar_kwh=1.4, note="morning")
+    assert out["ok"] and out["id"]
+    assert server.ai_power_log_entry(tmpdb, note="nothing")["ok"] is False
+    read = server.ai_power_log_read(tmpdb)
+    assert read["count"] == 1
+    assert read["items"][0]["battery_pct"] == 82
+    assert read["items"][0]["solar_kwh"] == 1.4
+
+
+def test_cbrn_tool_trims_payload(tmpdb, monkeypatch):
+    monkeypatch.setattr(server.intel, "cbrn_status", lambda d, lat, lon: {
+        "space_weather": {"kp": 3.5, "scales": {"R": 0}},
+        "radiation": {"local": {"dose_rate_usv_h": 0.12, "ts": "2026-01-01"},
+                      "public": [{"value": 0.1, "unit": "uSv/h", "captured_at": "x", "location_name": "y"}]},
+        "volcano": {"items": [1, 2]}, "hazards": {"items": [1]},
+        "air_quality": {"current": {"aqi": 42, "category": "Good"}},
+    })
+    out = server.ai_cbrn_status(tmpdb)
+    assert out["ok"] and out["kp"] == 3.5
+    assert out["local_dose_usv_h"] == 0.12
+    assert out["public_radiation_reports"] == 1
+    assert out["volcano_reports"] == 2 and out["hazard_events"] == 1
+    assert out["air_quality"]["aqi"] == 42
+
+
+def test_nearby_events_filters_and_sorts(tmpdb, monkeypatch):
+    # Default position is roughly Kansas; one event close, one far.
+    monkeypatch.setattr(server.intel, "live_events", lambda d, limit=60: [
+        {"title": "FAR", "lat": 10.0, "lon": 10.0, "source": "GDACS", "severity": "INFO"},
+        {"title": "CLOSE", "lat": 39.83, "lon": -98.58, "source": "USGS", "severity": "WARNING"},
+        {"title": "MID", "lat": 40.5, "lon": -99.0, "source": "NWS", "severity": "INFO"},
+    ])
+    out = server.ai_nearby_events(tmpdb, radius_km=150)
+    titles = [e["title"] for e in out["events"]]
+    assert titles[0] == "CLOSE" and "MID" in titles and "FAR" not in titles
+    assert out["events"][0]["distance_km"] < out["events"][1]["distance_km"]
+
+
+def test_trip_action_transitions(tmpdb):
+    from fastapi import HTTPException
+
+    trip_id = tmpdb.insert("trip_plans", {
+        "name": "RIDGE RUN", "departure_at": "2026-01-01T08:00:00+00:00",
+        "return_at": "2026-01-02T08:00:00+00:00",
+        "created": "2026-01-01T00:00:00+00:00", "status": "PLANNED",
+    })
+    started = server.trip_action(tmpdb, trip_id, "start")
+    assert started["item"]["status"] == "ACTIVE"
+    checked = server.trip_action(tmpdb, trip_id, "check-in")
+    assert "locally" in checked["note"].lower()
+    finished = server.trip_action(tmpdb, trip_id, "finish")
+    assert finished["item"]["status"] == "COMPLETED"
+    with pytest.raises(HTTPException):
+        server.trip_action(tmpdb, trip_id, "start")
+
+
+def test_new_field_tools_are_selected_and_previewed(tmpdb):
+    cfg = assistant._settings(tmpdb)
+    names = {s["function"]["name"] for s in assistant._tools_for_turn(
+        cfg, "how is my battery and solar power", lambda n, a: {})}
+    assert "read_power_log" in names and "log_power_entry" in names
+
+    names = {s["function"]["name"] for s in assistant._tools_for_turn(
+        cfg, "what is the radiation dose and kp", lambda n, a: {})}
+    assert "get_cbrn_status" in names
+
+    names = {s["function"]["name"] for s in assistant._tools_for_turn(
+        cfg, "any events near me", lambda n, a: {})}
+    assert "nearby_events" in names
+
+    summary, detail = server._confirm_preview(tmpdb, "log_power_entry",
+                                             {"battery_pct": 74, "solar_kwh": 0.8})
+    assert summary == "Log power reading" and "74" in detail and "solar" in detail

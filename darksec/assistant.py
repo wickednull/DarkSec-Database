@@ -37,7 +37,7 @@ CONFIRMABLE_TOOLS = {
     "resolve_incident", "update_checklist", "log_water_test", "write_system_file",
     "create_waypoint", "update_task", "update_incident", "update_mission_log",
     "delete_mission_log", "delete_inventory", "reset_checklist", "save_sitrep",
-    "remember_fact",
+    "remember_fact", "log_power_entry", "start_trip", "check_in_trip", "finish_trip",
 }
 DEFAULT_BASE = "http://127.0.0.1:11434"
 DEFAULT_KEEP_ALIVE = "30m"
@@ -1316,6 +1316,9 @@ _DEFCON_HINTS = re.compile(r"\b(defcon|threat level|alert level|readiness level|
 _TRIP_HINTS = re.compile(r"\b(trips?|check-?in|patrol|convoy|travel plan|going out|return time)\b", re.I)
 _MEMORY_HINTS = re.compile(r"\b(remember|memorize|memory|standing fact|from now on|keep in mind)\b", re.I)
 _ASTRO_HINTS = re.compile(r"\b(almanac|sunrise|sunset|twilight|dawn|dusk|moon|moonrise|moonset|planets?|daylight|golden hour)\b", re.I)
+_POWER_HINTS = re.compile(r"\b(power|battery|solar|generator|fuel|inverter|kwh|charge|charging|load)\b", re.I)
+_CBRN_HINTS = re.compile(r"\b(cbrn|radiation|radioactive|dose|dosimeter|fallout|kp|space weather|contamination|nuclear|air quality|aqi)\b", re.I)
+_NEARBY_HINTS = re.compile(r"\b(near me|nearby|around me|close to me|nearest|within \d+\s*(?:km|mi)|local events?)\b", re.I)
 _LOG_HINTS = re.compile(r"\b(mission log|journal|log entr(?:y|ies)|what did i (?:log|record)|log (?:this|that|it)|record (?:this|that|it))\b", re.I)
 _LIBRARY_HINTS = re.compile(r"\b(manuals?|documents?|pdfs?|books?|guides?|handbooks?|library|field manual)\b", re.I)
 _SITREP_HINTS = re.compile(
@@ -1349,8 +1352,11 @@ _TOOL_GROUPS = {
     "sitrep": {"get_sitrep", "save_sitrep"},
     "weather": {"get_weather"},
     "defcon": {"get_defcon"},
-    "trips": {"list_trips"},
+    "trips": {"list_trips", "start_trip", "check_in_trip", "finish_trip"},
     "astro": {"get_almanac"},
+    "power": {"read_power_log", "log_power_entry"},
+    "cbrn": {"get_cbrn_status"},
+    "nearby": {"nearby_events"},
     "system": {"list_system_directory", "read_system_file", "write_system_file"},
     "calc": {"list_calculators", "calculate"},
     "nav": {"convert_coordinates", "distance_bearing", "list_waypoints", "create_waypoint"},
@@ -1385,6 +1391,12 @@ def select_tool_names(cfg: dict, prompt: str) -> set[str] | None:
         selected |= _TOOL_GROUPS["memory"]
     if _ASTRO_HINTS.search(text):
         selected |= _TOOL_GROUPS["astro"]
+    if _POWER_HINTS.search(text):
+        selected |= _TOOL_GROUPS["power"]
+    if _CBRN_HINTS.search(text):
+        selected |= _TOOL_GROUPS["cbrn"]
+    if _NEARBY_HINTS.search(text):
+        selected |= _TOOL_GROUPS["nearby"]
     if _LOG_HINTS.search(text):
         selected |= _TOOL_GROUPS["log"]
     if _LIBRARY_HINTS.search(text):
@@ -1675,6 +1687,44 @@ _FIELD_TOOL_SPECS = [
     {
         "type": "function",
         "function": {
+            "name": "read_power_log",
+            "description": "Recent power readings: battery %, fuel, generator hours, solar kWh, load W and notes.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer"},
+                    "days": {"type": "integer", "description": "Only entries from the last N days."},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_cbrn_status",
+            "description": "CBRN picture: local dose, public radiation reports, Kp/space weather, volcanic and hazard counts, air quality.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "nearby_events",
+            "description": "Cached intel events within a radius of the operator position, nearest first with source and age.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "radius_km": {"type": "number", "description": "Search radius in km (default 50)."},
+                    "limit": {"type": "integer"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_weather",
             "description": "Cached local weather and 3-day forecast at the configured position, with data age.",
             "parameters": {"type": "object", "properties": {}, "required": []},
@@ -1762,6 +1812,65 @@ _MEMORY_TOOL_SPEC = {
         },
     },
 }
+
+
+_FIELD_WRITE_TOOL_SPECS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "log_power_entry",
+            "description": "Record a power reading (battery %, fuel, generator hours, solar kWh, load W). Operator approval required.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "battery_pct": {"type": "number"},
+                    "fuel_l": {"type": "number"},
+                    "generator_hours": {"type": "number"},
+                    "solar_kwh": {"type": "number"},
+                    "load_w": {"type": "number"},
+                    "note": {"type": "string"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "start_trip",
+            "description": "Start a planned trip by id or exact name. Operator approval required.",
+            "parameters": {
+                "type": "object",
+                "properties": {"trip_id": {"type": "integer"}, "name": {"type": "string"}},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "check_in_trip",
+            "description": "Record a local check-in for an active trip by id or exact name. Operator approval required; no contact is notified.",
+            "parameters": {
+                "type": "object",
+                "properties": {"trip_id": {"type": "integer"}, "name": {"type": "string"}},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "finish_trip",
+            "description": "Finish an active trip by id or exact name. Operator approval required.",
+            "parameters": {
+                "type": "object",
+                "properties": {"trip_id": {"type": "integer"}, "name": {"type": "string"}},
+                "required": [],
+            },
+        },
+    },
+]
 
 
 def tool_specs(cfg: dict | None = None) -> list[dict]:
@@ -2499,7 +2608,7 @@ def tool_specs(cfg: dict | None = None) -> list[dict]:
                 },
             },
         ])
-    return specs + _FIELD_TOOL_SPECS + [_MEMORY_TOOL_SPEC]
+    return specs + _FIELD_TOOL_SPECS + _FIELD_WRITE_TOOL_SPECS + [_MEMORY_TOOL_SPEC]
 
 
 # ------------------------------------------------------------ tool discovery

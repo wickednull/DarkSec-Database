@@ -2666,6 +2666,24 @@ def _confirm_preview(d: Database, name: str, args: dict) -> tuple[str, str]:
                     "Snapshot generated now from local data; entry is tagged SITREP and undo is available.")
         if name == "remember_fact":
             return ("Remember standing fact", str(args.get("text") or "")[:300])
+        if name == "log_power_entry":
+            bits = []
+            for key, label in (("battery_pct", "battery %"), ("fuel_l", "fuel L"),
+                               ("generator_hours", "generator h"),
+                               ("solar_kwh", "solar kWh"), ("load_w", "load W")):
+                if args.get(key) not in (None, ""):
+                    bits.append(f"{label} {args[key]}")
+            return ("Log power reading", " · ".join(bits) or "no values")
+        if name in ("start_trip", "check_in_trip", "finish_trip"):
+            row = None
+            if args.get("trip_id") is not None:
+                row = d.one("SELECT name FROM trip_plans WHERE id=?", (args["trip_id"],))
+            elif args.get("name"):
+                row = d.one("SELECT name FROM trip_plans WHERE lower(name)=lower(?) "
+                            "ORDER BY id DESC LIMIT 1", (str(args["name"]).strip(),))
+            label = {"start_trip": "Start trip", "check_in_trip": "Trip check-in",
+                     "finish_trip": "Finish trip"}[name]
+            return (label, str(row["name"]) if row else str(args.get("name") or args.get("trip_id") or ""))
         if name == "write_system_file":
             raw = str(args.get("path") or "")
             try:
@@ -3030,6 +3048,169 @@ def ai_almanac(d: Database) -> dict:
         "planets": (data.get("planets") or [])[:7],
         "week": (data.get("week") or [])[:3],
     }
+
+
+def ai_power_log_read(d: Database, limit: int = 10, days: Any = None) -> dict:
+    """Recent power/battery/generator/solar readings."""
+    try:
+        limit = max(1, min(int(limit or 10), 50))
+    except (TypeError, ValueError):
+        limit = 10
+    rows = d.query("SELECT * FROM power_log ORDER BY ts DESC, id DESC LIMIT ?", (limit * 3,))
+    now = datetime.now(timezone.utc)
+    try:
+        cutoff = now - timedelta(days=int(days)) if days not in (None, "") else None
+    except (TypeError, ValueError):
+        cutoff = None
+    out = []
+    for row in rows:
+        item = _ai_row(row)
+        entry = {"id": item.get("id"), "ts": item.get("ts"),
+                 "battery_pct": item.get("battery_pct"), "fuel_l": item.get("fuel_l"),
+                 "generator_hours": item.get("generator_hours"),
+                 "solar_kwh": item.get("solar_kwh"), "load_w": item.get("load_w"),
+                 "note": str(item.get("note") or "")[:300]}
+        if cutoff is not None:
+            try:
+                ts = datetime.fromisoformat(str(entry.get("ts") or "").replace("Z", "+00:00"))
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                if ts < cutoff:
+                    continue
+            except ValueError:
+                continue
+        out.append(entry)
+        if len(out) >= limit:
+            break
+    return {"ok": True, "count": len(out), "items": out}
+
+
+def ai_power_log_entry(d: Database, battery_pct=None, fuel_l=None, generator_hours=None,
+                       solar_kwh=None, load_w=None, note: str = "") -> dict:
+    """Record one power reading (called only after operator confirmation)."""
+    values: dict = {"ts": utcnow(), "note": str(note or "")[:500]}
+    for key, raw in (("battery_pct", battery_pct), ("fuel_l", fuel_l),
+                     ("generator_hours", generator_hours),
+                     ("solar_kwh", solar_kwh), ("load_w", load_w)):
+        num = _ai_num(raw)
+        if num is not None:
+            values[key] = num
+    if len(values) <= 2:
+        return {"ok": False,
+                "error": "Provide at least one reading: battery_pct, fuel_l, generator_hours, solar_kwh or load_w."}
+    new_id = d.insert("power_log", values)
+    d.audit("ASSISTANT_POWER_LOG", f"id={new_id}")
+    return {"ok": True, "id": new_id,
+            "item": dict(d.one("SELECT * FROM power_log WHERE id=?", (new_id,)))}
+
+
+def ai_cbrn_status(d: Database) -> dict:
+    """Trimmed CBRN picture for the assistant (cached/public data only)."""
+    s = d.all_settings()
+    try:
+        lat = float(s.get("lat"))
+        lon = float(s.get("lon"))
+    except (TypeError, ValueError):
+        lat = lon = 0.0
+    try:
+        data = intel.cbrn_status(d, lat, lon)
+    except Exception as exc:
+        return {"ok": False, "error": f"CBRN unavailable: {str(exc)[:200]}"}
+    radiation = data.get("radiation") or {}
+    local = radiation.get("local") or {}
+    public = radiation.get("public") or []
+    space = data.get("space_weather") or {}
+    air = (data.get("air_quality") or {}).get("current") or {}
+    return {
+        "ok": True,
+        "position": {"lat": lat, "lon": lon},
+        "local_dose_usv_h": local.get("dose_rate_usv_h"),
+        "local_dose_ts": local.get("ts"),
+        "public_radiation_reports": len(public),
+        "public_radiation_sample": [
+            {k: item.get(k) for k in ("value", "unit", "captured_at", "location_name")}
+            for item in public[:3] if isinstance(item, dict)],
+        "kp": space.get("kp"),
+        "space_weather_scales": space.get("scales"),
+        "volcano_reports": len((data.get("volcano") or {}).get("items") or []),
+        "hazard_events": len((data.get("hazards") or {}).get("items") or []),
+        "air_quality": {"aqi": air.get("aqi"), "category": air.get("category")} if air else None,
+        "note": "Cached public/community data, not a calibrated instrument reading.",
+    }
+
+
+def ai_nearby_events(d: Database, radius_km: Any = 50, limit: int = 12) -> dict:
+    """Cached intel events within a radius of the operator position."""
+    s = d.all_settings()
+    try:
+        lat = float(s.get("lat"))
+        lon = float(s.get("lon"))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "Set an operator position in Settings first."}
+    try:
+        radius = max(1.0, min(float(radius_km or 50), 20000.0))
+    except (TypeError, ValueError):
+        radius = 50.0
+    try:
+        cap = max(1, min(int(limit or 12), 50))
+    except (TypeError, ValueError):
+        cap = 12
+    try:
+        events = intel.live_events(d, limit=500)
+    except Exception as exc:
+        return {"ok": False, "error": f"Intel unavailable: {str(exc)[:200]}"}
+    out = []
+    for event in events:
+        if not isinstance(event, dict) or event.get("lat") is None or event.get("lon") is None:
+            continue
+        try:
+            distance = geo.haversine(lat, lon, float(event["lat"]), float(event["lon"])) / 1000.0
+        except (TypeError, ValueError):
+            continue
+        if distance > radius:
+            continue
+        out.append({
+            "title": str(event.get("title") or "Event")[:200],
+            "source": event.get("source"), "severity": event.get("severity"),
+            "kind": event.get("kind"), "time": event.get("time"),
+            "age_hours": event.get("age_hours"), "place": event.get("place"),
+            "distance_km": round(distance, 1),
+            "lat": event.get("lat"), "lon": event.get("lon"),
+            "verified": bool(event.get("verified")), "url": event.get("url"),
+        })
+    out.sort(key=lambda item: item["distance_km"])
+    return {"ok": True, "position": {"lat": lat, "lon": lon},
+            "radius_km": radius, "count": len(out), "events": out[:cap]}
+
+
+def trip_action(d: Database, trip_id: int, action: str) -> dict:
+    """Shared implementation for the trip routes and the assistant tools."""
+    row = d.one("SELECT * FROM trip_plans WHERE id=?", (trip_id,))
+    if not row:
+        raise HTTPException(status_code=404, detail="Trip plan not found")
+    action = str(action or "").lower()
+    now = utcnow()
+    if action == "start":
+        if row["status"] != "PLANNED":
+            raise HTTPException(status_code=409, detail="Only a planned trip can be started")
+        d.update("trip_plans", trip_id, {"status": "ACTIVE", "started_at": now,
+                                          "last_checkin_at": now, "updated": now})
+        d.audit("TRIP_START", f"trip #{trip_id}")
+        return {"item": next(t for t in trip_items(d) if t["id"] == trip_id)}
+    if action == "check-in":
+        if row["status"] != "ACTIVE":
+            raise HTTPException(status_code=409, detail="Only an active trip can check in")
+        d.update("trip_plans", trip_id, {"last_checkin_at": now, "updated": now})
+        d.audit("TRIP_CHECKIN", f"trip #{trip_id}; operator recorded local check-in")
+        return {"item": next(t for t in trip_items(d) if t["id"] == trip_id),
+                "note": "Recorded locally only. No contact was notified and no location was verified."}
+    if action == "finish":
+        if row["status"] != "ACTIVE":
+            raise HTTPException(status_code=409, detail="Only an active trip can be finished")
+        d.update("trip_plans", trip_id, {"status": "COMPLETED", "updated": now})
+        d.audit("TRIP_FINISH", f"trip #{trip_id}")
+        return {"item": next(t for t in trip_items(d) if t["id"] == trip_id)}
+    raise HTTPException(status_code=400, detail=f"Unknown trip action {action!r}")
 
 
 def ai_weather_status(d: Database) -> dict:
@@ -3814,6 +3995,42 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                     return ai_defcon_status()
                 if name == "get_almanac":
                     return ai_almanac(d)
+                if name == "read_power_log":
+                    return ai_power_log_read(d, args.get("limit") or 10, args.get("days"))
+                if name == "log_power_entry":
+                    return ai_power_log_entry(
+                        d, args.get("battery_pct"), args.get("fuel_l"),
+                        args.get("generator_hours"), args.get("solar_kwh"),
+                        args.get("load_w"), args.get("note") or "")
+                if name == "get_cbrn_status":
+                    return ai_cbrn_status(d)
+                if name == "nearby_events":
+                    return ai_nearby_events(d, args.get("radius_km"), args.get("limit") or 12)
+                if name in ("start_trip", "check_in_trip", "finish_trip"):
+                    action = {"start_trip": "start", "check_in_trip": "check-in",
+                              "finish_trip": "finish"}[name]
+                    trip_id = args.get("trip_id")
+                    if trip_id is None and args.get("name"):
+                        row = d.one("SELECT id FROM trip_plans WHERE lower(name)=lower(?) "
+                                    "ORDER BY id DESC LIMIT 1",
+                                    (str(args["name"]).strip(),))
+                        trip_id = row["id"] if row else None
+                    if trip_id is None:
+                        planned = [{k: t.get(k) for k in ("id", "name", "status")}
+                                   for t in trip_items(d)[:10]]
+                        return {"ok": False,
+                                "error": "trip_id or an exact trip name is required.",
+                                "trips": planned}
+                    try:
+                        out = trip_action(d, int(trip_id), action)
+                    except HTTPException as exc:
+                        return {"ok": False, "error": str(exc.detail)}
+                    item = out.get("item") or {}
+                    return {"ok": True,
+                            "trip": {k: item.get(k) for k in
+                                     ("id", "name", "status", "alert",
+                                      "next_checkin_at", "minutes_overdue")},
+                            "note": out.get("note")}
                 if name == "list_trips":
                     return ai_trips_list(d, args.get("status") or "", args.get("limit") or 15)
                 if name == "list_low_stock":
@@ -5216,39 +5433,15 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
 
     @app.post("/api/trips/{trip_id}/start")
     def trip_start(request: Request, trip_id: int):
-        d = db(request)
-        row = d.one("SELECT * FROM trip_plans WHERE id=?", (trip_id,))
-        require(bool(row), "Trip plan not found", 404)
-        require(row["status"] == "PLANNED", "Only a planned trip can be started", 409)
-        now = utcnow()
-        d.update("trip_plans", trip_id, {
-            "status": "ACTIVE", "started_at": now, "last_checkin_at": now, "updated": now,
-        })
-        d.audit("TRIP_START", f"trip #{trip_id}")
-        return {"item": next(t for t in trip_items(d) if t["id"] == trip_id)}
+        return trip_action(db(request), trip_id, "start")
 
     @app.post("/api/trips/{trip_id}/check-in")
     def trip_checkin(request: Request, trip_id: int):
-        d = db(request)
-        row = d.one("SELECT * FROM trip_plans WHERE id=?", (trip_id,))
-        require(bool(row), "Trip plan not found", 404)
-        require(row["status"] == "ACTIVE", "Only an active trip can check in", 409)
-        now = utcnow()
-        d.update("trip_plans", trip_id, {"last_checkin_at": now, "updated": now})
-        d.audit("TRIP_CHECKIN", f"trip #{trip_id}; operator recorded local check-in")
-        return {"item": next(t for t in trip_items(d) if t["id"] == trip_id),
-                "note": "Recorded locally only. No contact was notified and no location was verified."}
+        return trip_action(db(request), trip_id, "check-in")
 
     @app.post("/api/trips/{trip_id}/finish")
     def trip_finish(request: Request, trip_id: int):
-        d = db(request)
-        row = d.one("SELECT * FROM trip_plans WHERE id=?", (trip_id,))
-        require(bool(row), "Trip plan not found", 404)
-        require(row["status"] == "ACTIVE", "Only an active trip can be finished", 409)
-        now = utcnow()
-        d.update("trip_plans", trip_id, {"status": "COMPLETED", "updated": now})
-        d.audit("TRIP_FINISH", f"trip #{trip_id}")
-        return {"item": next(t for t in trip_items(d) if t["id"] == trip_id)}
+        return trip_action(db(request), trip_id, "finish")
 
     @app.post("/api/trips/{trip_id}/cancel")
     def trip_cancel(request: Request, trip_id: int):
