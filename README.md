@@ -168,6 +168,8 @@ Delamain can also take a few local actions when you ask it to: save an entry to 
 
 Clock, date and simple weather questions are answered directly from local data &mdash; the system clock in your configured time zone plus UTC, and the cached Open-Meteo snapshot with both °F and °C, wind in both units and its data age &mdash; without the model, so an old time or temperature earlier in the conversation can't be echoed back as current.
 
+On turns that ask about current conditions (status, position, feeds, alerts, readiness, intel, radiation), the server also pre-fetches the compact local live snapshot and puts it in front of the model as reference context. Even a model that never calls a tool then has the real cached values &mdash; with their data ages &mdash; instead of guessing.
+
 A few latency notes, because they matter on slower hardware:
 
 - The configured model is preloaded when the assistant opens and kept in memory for 30 minutes (`assistant_keep_alive`), so the first message doesn't pay the cold-load cost.

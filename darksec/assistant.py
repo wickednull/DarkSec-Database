@@ -1208,7 +1208,7 @@ _TOOL_HINTS = re.compile(
     r"wildfire|flood|earthquake|smoke|fog|humidity|uv index|"
     r"alert|alerts|warning|air quality|aqi|radiation|space weather|readiness|"
     r"feeds?|sensors?|conditions|outage|sync|online|offline|trip|"
-    r"intel|intelligence|threat report)\b",
+    r"intel|intelligence|threat report|where am i|my (?:current )?(?:position|location))\b",
     re.IGNORECASE,
 )
 _TOOL_ACTIONS = re.compile(
@@ -1499,6 +1499,23 @@ def weather_question(query: str) -> bool:
     return bool(_WEATHER_HINTS.search(text)) and not _NON_WEATHER_HINTS.search(text)
 
 
+# Turns that deserve a real local snapshot in context even if the model never
+# calls a tool. Read-only and cheap (database reads only).
+_LIVE_INFO_HINTS = re.compile(
+    r"\b(live|current|currently|right now|now|today|tonight|status|sitrep|brief|"
+    r"weather|forecast|temperature|wind|rain|snow|storm|humidity|aqi|air quality|"
+    r"alerts?|warnings?|readiness|feeds?|online|offline|sync|conditions|outage|"
+    r"where am i|my (?:current )?(?:position|location)|coordinates|threat|intel|"
+    r"intelligence|space weather|radiation|kp|defcon)\b",
+    re.IGNORECASE,
+)
+
+
+def live_info_question(query: str) -> bool:
+    """Whether the turn asks for present conditions worth pre-grounding."""
+    return bool(_LIVE_INFO_HINTS.search(str(query or "")))
+
+
 # Words that mean the operator wants something done, not just the clock.
 _ACTION_HINTS = re.compile(
     r"\b(tasks?|inventory|stock|notes?|vault|log|save|record|checklists?|patients?|"
@@ -1536,7 +1553,7 @@ def time_context(cfg: dict) -> str:
             "This clock reading is authoritative for this turn; ignore older times in the conversation.")
 
 
-def build_messages(db: Database, user_text: str, history: list[dict] | None = None, context: Any = None, images: list | None = None, include_tools: bool | None = None, max_chars: int | None = None, max_messages: int | None = None, meta: dict | None = None, extra_context: str = "", plan_first: bool = False) -> list[dict]:
+def build_messages(db: Database, user_text: str, history: list[dict] | None = None, context: Any = None, images: list | None = None, include_tools: bool | None = None, max_chars: int | None = None, max_messages: int | None = None, meta: dict | None = None, extra_context: str = "", plan_first: bool = False, grounding: Any = None) -> list[dict]:
     cfg = _settings(db)
     if include_tools is None:
         include_tools = bool(cfg.get("tools", True))
@@ -1656,6 +1673,11 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
         context_parts.append(time_context(cfg))
     if extra_context:
         context_parts.append(extra_context)
+    if grounding:
+        context_parts.append(
+            "Pre-fetched live status for this turn (real local values: use these instead of "
+            "guessing, quote their data ages, and treat them as cached observations, not "
+            "calibrated instruments):\n" + _safe_context(grounding))
     ctx = _safe_context(context)
     if ctx:
         context_parts.append("Application context (may be partial/cached; do not treat as live sensor truth):\n" + ctx)
@@ -2815,7 +2837,7 @@ def _tools_for_turn(cfg: dict, prompt: str, tool_executor) -> list[dict] | None:
                  if spec["function"]["name"] not in ("save_note", "save_log_entry")]
     return specs
 
-def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, stream: bool = False, images: list | None = None, tools: list | None = None, plan_first: bool = False):
+def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, stream: bool = False, images: list | None = None, tools: list | None = None, plan_first: bool = False, grounding: Any = None):
     cfg = _settings(db)
     if not cfg["enabled"]:
         raise ValueError("Assistant is disabled in settings.")
@@ -2861,7 +2883,8 @@ def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, 
                               images=images, include_tools=bool(tools),
                               max_chars=history_chars,
                               max_messages=history_messages, meta=meta,
-                              extra_context=extra_context, plan_first=plan_first)
+                              extra_context=extra_context, plan_first=plan_first,
+                              grounding=grounding)
     payload = {
         "model": use_model,
         "messages": messages,
@@ -2875,11 +2898,11 @@ def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, 
     return cfg, use_model, payload, meta
 
 
-def chat(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, images: list | None = None, tool_executor=None, interactive_confirm: bool = False, plan_first: bool = False) -> dict:
+def chat(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, images: list | None = None, tool_executor=None, interactive_confirm: bool = False, plan_first: bool = False, grounding: Any = None) -> dict:
     cfg = _settings(db)
     tools = None if plan_first else _tools_for_turn(cfg, prompt, tool_executor)
     use_tools = bool(tools)
-    cfg, use_model, payload, meta = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=False, images=images, tools=tools, plan_first=plan_first)
+    cfg, use_model, payload, meta = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=False, images=images, tools=tools, plan_first=plan_first, grounding=grounding)
 
     messages = payload["messages"]
     tool_events: list[dict] = []
@@ -2966,12 +2989,12 @@ def chat(db: Database, prompt: str, history: list[dict] | None = None, context: 
     }
 
 
-def chat_stream(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, images: list | None = None, tool_executor=None, tool_preflight=None, plan_first: bool = False):
+def chat_stream(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, images: list | None = None, tool_executor=None, tool_preflight=None, plan_first: bool = False, grounding: Any = None):
     """Yield NDJSON-friendly dicts for streaming UI updates."""
     cfg = _settings(db)
     tools = None if plan_first else _tools_for_turn(cfg, prompt, tool_executor)
     use_tools = bool(tools)
-    cfg, use_model, payload, meta = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=True, images=images, tools=tools, plan_first=plan_first)
+    cfg, use_model, payload, meta = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=True, images=images, tools=tools, plan_first=plan_first, grounding=grounding)
     messages = payload["messages"]
     tool_events: list[dict] = []
     budget: dict = {}

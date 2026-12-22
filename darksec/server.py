@@ -4510,6 +4510,12 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         # Do not audit full prompt/content by default (may contain sensitive notes).
         d.audit("ASSISTANT_CHAT", json.dumps({"model": model or d.get_setting("ollama_model", ""), "prompt_chars": len(prompt), "has_context": bool(context), "think": think, "images": len(image_paths), "mode": mode}), request.client.host if request.client else "")
         v = vault(request)
+        grounding = None
+        if mode != "image" and assistant.live_info_question(prompt):
+            try:
+                grounding = assistant_live_status_compact(d, v)
+            except Exception:
+                grounding = None
         if mode == "image":
             caps = await run_in_threadpool(assistant.model_capabilities, d, model)
             if caps.get("ok") and not caps.get("image"):
@@ -4553,7 +4559,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 result = await run_in_threadpool(assistant.image_generate, d, prompt, model,
                                                  image_options, image_paths)
             else:
-                result = direct or await run_in_threadpool(assistant.chat, d, prompt, history, context, model, think, image_paths, assistant_tool_executor(d, v, prompt), plan_first=plan_first)
+                result = direct or await run_in_threadpool(assistant.chat, d, prompt, history, context, model, think, image_paths, assistant_tool_executor(d, v, prompt), plan_first=plan_first, grounding=grounding)
             # Persist to conversation history when requested.
             if conversation_id is not None:
                 try:
@@ -4623,6 +4629,12 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             final_model = use_model
             final_images: list[str] = []
             v = vault(request)
+            grounding = None
+            if mode != "image" and assistant.live_info_question(prompt):
+                try:
+                    grounding = assistant_live_status_compact(d, v)
+                except Exception:
+                    grounding = None
             try:
                 if mode == "image":
                     iterator = assistant.image_stream(d, prompt, model, image_options, image_paths)
@@ -4641,7 +4653,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                         iterator = assistant.chat_stream(d, prompt, history, context, model, think, image_paths,
                                                          assistant_tool_executor(d, v, prompt),
                                                          assistant_tool_preflight(d, v),
-                                                         plan_first=plan_first)
+                                                         plan_first=plan_first, grounding=grounding)
                 for chunk in iterator:
                     if isinstance(chunk, dict) and chunk.get("type") == "image":
                         path = chunk.get("path")

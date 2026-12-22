@@ -1129,3 +1129,35 @@ def test_weather_tool_reports_both_units(tmpdb, monkeypatch):
     out = server.ai_weather_status(tmpdb)
     assert out["temp_f"] == 54.5 and out["wind_mph"] == 6.2
     assert out["units_note"]
+
+
+# --------------------------------------------------------------- grounding
+def test_live_info_question_detection():
+    assert assistant.live_info_question("where am i")
+    assert assistant.live_info_question("what's happening right now")
+    assert assistant.live_info_question("is my intel current")
+    assert not assistant.live_info_question("write me a poem")
+
+
+def test_grounding_is_injected_into_messages(tmpdb):
+    msgs = assistant.build_messages(
+        tmpdb, "what's the current status",
+        grounding={"position": {"lat": 43.48, "lon": -111.98},
+                   "feeds": {"stale": 2, "error": 0}},
+        include_tools=False)
+    text = "\n".join(m["content"] for m in msgs)
+    assert "Pre-fetched live status" in text
+    assert "43.48" in text
+
+
+def test_position_phrasing_selects_live_tool(tmpdb):
+    cfg = assistant._settings(tmpdb)
+    names = {s["function"]["name"] for s in
+             assistant._tools_for_turn(cfg, "where am i", lambda n, a: {})}
+    assert "get_live_status" in names
+
+
+def test_chat_request_passes_grounding(tmpdb):
+    _, _, payload, _ = assistant._chat_request(
+        tmpdb, "what's the status", model="m", grounding={"online": True})
+    assert any("Pre-fetched live status" in m["content"] for m in payload["messages"])
