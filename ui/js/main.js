@@ -38,7 +38,7 @@ const ROUTES = {
   medical: { title: "Field Medicine", group: "OPERATIONS", icon: "medical", load: lazyView(() => import("./views/medical.js")) },
   supply: { title: "Water / Food / Power", group: "OPERATIONS", icon: "drop", load: lazyView(() => import("./views/supply.js?v=better-5")) },
   cbrn: { title: "CBRN", group: "OPERATIONS", icon: "radiation", load: lazyView(() => import("./views/cbrn.js?v=opsec-1")) },
-  security: { title: "Security & Vault", group: "OPERATIONS", icon: "shield", load: lazyView(() => import("./views/security.js?v=opsec-1")) },
+  security: { title: "Security & Vault", group: "OPERATIONS", icon: "shield", load: lazyView(() => import("./views/security.js?v=vault-notes-1")) },
   logistics: { title: "Logistics", group: "OPERATIONS", icon: "box", load: lazyView(() => import("./views/logistics.js")) },
   weather: { title: "Weather & Environment", group: "OPERATIONS", icon: "cloud", load: lazyView(() => import("./views/weather.js?v=opsec-1")) },
   settings: { title: "System Settings", group: "SYSTEM", icon: "settings", load: lazyView(() => import("./views/settings.js?v=cache-fix-8")) },

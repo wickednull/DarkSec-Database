@@ -12,6 +12,7 @@ import { speakAnyText, stopSpeaking, isSpeaking, refreshTtsRuntime } from "../vo
 let lastTab = "vault";
 let selectedNoteId = null;
 let pendingNewNote = false;
+let noteFilter = "";
 let currentRoot = null;
 
 function rerender(tab = lastTab) {
@@ -107,18 +108,25 @@ export async function render(root, params = {}) {
 function vaultSection(root, vault, notes) {
   if (!vault.configured) return setupVault(root);
   if (!vault.unlocked) return unlockVault(root, vault);
-  if (!notes.some((n) => n.id === selectedNoteId)) {
+  // Only auto-select a note when the operator is not composing a new one.
+  // Pressing NEW clears the selection; re-selecting here used to silently
+  // turn "new note" into "edit the first note".
+  if (!pendingNewNote && !notes.some((n) => n.id === selectedNoteId)) {
     selectedNoteId = notes[0]?.id || null;
     pendingNewNote = !notes.length;
   }
+  if (pendingNewNote) selectedNoteId = null;
 
   const grid = h("div", { class: "panel-grid grid-3 mt-14" });
   root.appendChild(grid);
 
+  let dirty = false;
+
   const side = h("div", { class: "col" });
   const toolbar = h("div", { class: "row wrap" });
   toolbar.append(
-    btn("NEW", { size: "sm", icon: "plus", tone: "primary", onClick: () => {
+    btn("NEW", { size: "sm", icon: "plus", tone: "primary", onClick: async () => {
+      if (!(await confirmDiscard())) return;
       pendingNewNote = true;
       selectedNoteId = null;
       rerender("vault");
@@ -127,21 +135,40 @@ function vaultSection(root, vault, notes) {
     btn("PASSPHRASE", { size: "sm", icon: "key", onClick: () => changePassphrase(root) }),
   );
   side.appendChild(toolbar);
+  const filter = input({ type: "search", placeholder: "Filter by title or tag…", value: noteFilter });
+  filter.addEventListener("input", () => { noteFilter = filter.value; applyFilter(); });
+  side.appendChild(h("div", { class: "mt-10" }, filter));
   const list = h("div", { class: "note-list" });
   if (!notes.length) {
     list.appendChild(h("div", { class: "small muted", text: "No encrypted notes yet." }));
   }
   for (const note of notes) {
     const item = h("button", { type: "button", class: `note-item ${note.id === selectedNoteId && !pendingNewNote ? "active" : ""}` });
+    item.dataset.search = `${note.title || ""} ${note.tags || ""}`.toLowerCase();
     item.appendChild(h("div", { class: "ni-title", text: note.title || "UNTITLED" }));
     item.appendChild(h("div", { class: "ni-sub", text: [note.tags, fmt.ago(note.updated)].filter(Boolean).join(" · ") }));
-    item.addEventListener("click", () => {
+    item.addEventListener("click", async () => {
+      if (note.id === selectedNoteId && !pendingNewNote) return;
+      if (!(await confirmDiscard())) return;
       selectedNoteId = note.id;
       pendingNewNote = false;
       rerender("vault");
     });
     list.appendChild(item);
   }
+  const noMatch = h("div", { class: "small muted", text: "No notes match the filter." });
+  list.appendChild(noMatch);
+  function applyFilter() {
+    const q = noteFilter.trim().toLowerCase();
+    let shown = 0;
+    for (const item of list.querySelectorAll(".note-item")) {
+      const match = !q || item.dataset.search.includes(q);
+      item.hidden = !match;
+      if (match) shown += 1;
+    }
+    noMatch.hidden = !q || shown > 0 || !notes.length;
+  }
+  applyFilter();
   side.appendChild(list);
   side.appendChild(h("div", { class: "hint mt-10",
     text: "Notes are encrypted with AES-256-GCM. The key exists only in the backend process memory and is discarded on manual lock or shutdown." }));
@@ -171,6 +198,7 @@ function vaultSection(root, vault, notes) {
   const title = input({ type: "text", value: pendingNewNote ? "" : current?.title || "", placeholder: "Note title", maxlength: "300" });
   const tags = input({ type: "text", value: pendingNewNote ? "" : current?.tags || "", placeholder: "tags, comma separated" });
   const body = textarea({ value: pendingNewNote ? "" : current?.body || "", rows: 14, placeholder: "Encrypted operator note…" });
+  for (const el of [title, tags, body]) el.addEventListener("input", () => { dirty = true; });
   editorBody.append(
     field("TITLE", title),
     field("TAGS", tags),
@@ -178,6 +206,8 @@ function vaultSection(root, vault, notes) {
     h("div", { class: "row between wrap mt-6" },
       h("span", { class: "tiny muted", text: current ? `Updated ${fmt.date(current.updated)}` : "New note — not yet saved" }),
       h("div", { class: "row" },
+        current ? btn("DUPLICATE", { size: "sm", tone: "ghost", icon: "copy", onClick: duplicateNote }) : null,
+        current ? btn("EXPORT", { size: "sm", tone: "ghost", icon: "download", onClick: exportNote }) : null,
         current ? btn("DELETE", { size: "sm", tone: "danger", onClick: () => deleteNote(current, root) }) : null,
         speakBtn,		
         btn("SAVE NOTE", { size: "sm", tone: "primary", icon: "save", onClick: saveNote })
@@ -191,6 +221,21 @@ function vaultSection(root, vault, notes) {
     body: editorBody,
   }));
 
+  function hasUnsaved() {
+    if (pendingNewNote) return Boolean(title.value.trim() || tags.value.trim() || body.value.trim());
+    return dirty;
+  }
+
+  async function confirmDiscard() {
+    if (!hasUnsaved()) return true;
+    return confirmDialog({
+      title: "Discard unsaved changes?",
+      message: "This note has changes that have not been saved. Switching will discard them.",
+      confirmText: "DISCARD",
+      danger: true,
+    });
+  }
+
   async function saveNote() {
     if (!title.value.trim()) { toast("A note title is required", "warn"); title.focus(); return; }
     try {
@@ -203,8 +248,42 @@ function vaultSection(root, vault, notes) {
         pendingNewNote = false;
         toast("Note encrypted and stored");
       }
+      dirty = false;
       rerender("vault");
     } catch (err) { toast(err.message || "Could not save note", "error"); }
+  }
+
+  async function duplicateNote() {
+    if (!current) return;
+    try {
+      const out = await api.post("/api/notes", {
+        title: `${current.title || "UNTITLED"} (copy)`.slice(0, 300),
+        body: current.body || "",
+        tags: current.tags || "",
+      });
+      selectedNoteId = out.id;
+      pendingNewNote = false;
+      toast("Note duplicated");
+      rerender("vault");
+    } catch (err) { toast(err.message || "Could not duplicate note", "error"); }
+  }
+
+  function exportNote() {
+    if (!current) return;
+    const header = [`# ${current.title || "UNTITLED"}`];
+    if (current.tags) header.push(`Tags: ${current.tags}`);
+    if (current.updated) header.push(`Updated: ${current.updated}`);
+    const text = `${header.join("\n")}\n\n${current.body || ""}\n`;
+    const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(current.title || "note").replace(/[^\w.-]+/g, "_").slice(0, 80) || "note"}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast("Note exported");
   }
 }
 
