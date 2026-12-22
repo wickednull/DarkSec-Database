@@ -1,0 +1,817 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DarkSec NIGHTWATCH // Offline-First Field Operations Console</title>
+<meta name="description" content="DarkSec NIGHTWATCH is a local-only, offline-first field console: offline maps, document library, SDR, navigation, field medicine, CBRN, encrypted vault, threat intel and a local AI assistant. Python + FastAPI, SQLite, Electron. No cloud, no telemetry.">
+<meta name="keywords" content="offline-first, prepper software, survival database, field console, SDR, HackRF, RTL-SDR, offline maps, document library, CBRN, field medicine, local AI, Ollama, Electron, FastAPI, self-hosted">
+<meta name="author" content="wickedNull (DarkSec_LabZ)">
+<meta name="theme-color" content="#050806">
+<link rel="canonical" href="https://wickednull.github.io/DarkSec-Database/">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Cpath d='M24 3 42 9v12c0 11-7.5 19.5-18 24C13.5 40.5 6 32 6 21V9Z' fill='%23050806' stroke='%235dff8f' stroke-width='2.5'/%3E%3Ccircle cx='24' cy='22' r='7' fill='none' stroke='%235dff8f' stroke-width='2.5'/%3E%3Cpath d='M24 11v5M24 28v5M13 22h5M30 22h5' stroke='%235dff8f' stroke-width='2.5'/%3E%3C/svg%3E">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="DarkSec NIGHTWATCH">
+<meta property="og:title" content="DarkSec NIGHTWATCH // Offline-First Field Operations Console">
+<meta property="og:description" content="Maps, radios, medicine, documents, encrypted notes and local AI in one offline-first console. No cloud. No telemetry. Runs on your machine.">
+<meta property="og:url" content="https://wickednull.github.io/DarkSec-Database/">
+<meta property="og:image" content="https://wickednull.github.io/DarkSec-Database/screenshots/situation-report.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="DarkSec NIGHTWATCH // Offline-First Field Operations Console">
+<meta name="twitter:description" content="Maps, radios, medicine, documents, encrypted notes and local AI in one offline-first console. No cloud. No telemetry.">
+<meta name="twitter:image" content="https://wickednull.github.io/DarkSec-Database/screenshots/situation-report.png">
+
+<link rel="stylesheet" href="assets/site.css">
+<script>document.documentElement.classList.add("js");</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "DarkSec NIGHTWATCH",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "Linux, macOS, Windows",
+  "description": "Local-only, offline-first field operations console with offline maps, document library, SDR, navigation, field medicine, CBRN, encrypted vault, threat intel and a local AI assistant.",
+  "license": "https://opensource.org/licenses/ISC",
+  "url": "https://wickednull.github.io/DarkSec-Database/",
+  "codeRepository": "https://github.com/wickednull/DarkSec-Database",
+  "author": { "@type": "Organization", "name": "DarkSec LabZ" },
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="scanlines" aria-hidden="true"></div>
+
+<!-- icon sprite -->
+<svg class="sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></symbol>
+  <symbol id="i-map" viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Z"/><path d="M9 4v14M15 6v14"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></symbol>
+  <symbol id="i-radio" viewBox="0 0 24 24"><rect x="2" y="8" width="20" height="12" rx="1.5"/><path d="M6 8V5l6-2 6 3"/><path d="M16.5 13a4 4 0 0 1 0 5M19.5 11a7.5 7.5 0 0 1 0 9"/><circle cx="6.5" cy="14" r="1"/></symbol>
+  <symbol id="i-cross" viewBox="0 0 24 24"><path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6V3Z"/></symbol>
+  <symbol id="i-drop" viewBox="0 0 24 24"><path d="M12 2s6 7 6 12a6 6 0 0 1-12 0c0-5 6-12 6-12Z"/></symbol>
+  <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M4 20C4 10 10 4 20 4c0 10-6 16-16 16Z"/><path d="M4 20 14 10"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></symbol>
+  <symbol id="i-radiation" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M12 10 6.5 3.2A10 10 0 0 1 17.5 3.2L12 10Z"/><path d="m13.7 13.4 4.2 7.6a10 10 0 0 1-8.4-2.3l4.2-5.3Z"/><path d="m10.3 13.4-4.2 5.3a10 10 0 0 1-1.6-7.9l5.8 2.6Z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 2 20 5v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5Z"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M21 8 12 3 3 8v8l9 5 9-5V8Z"/><path d="m3 8 9 5 9-5M12 13v8"/></symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M17.5 19a4.5 4.5 0 0 0 .5-9 6 6 0 0 0-11.6 1.5A4 4 0 0 0 7 19h10.5Z"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 7 5 5-5 5"/><path d="M12 17h8"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1"/><rect x="9.5" y="9.5" width="5" height="5"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-satellite" viewBox="0 0 24 24"><path d="M13 11 21 3"/><path d="M7 5 4 8l12 12 3-3L7 5Z"/><path d="m14 6 4 4"/><circle cx="5" cy="19" r="2"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="8" r="4"/><path d="m11 11 10 10M16 16l3-3M19 19l2-2"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 19h16"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 7.5v9M18 10.5c0 4-4 4-6 5"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5M12 18h.01"/></symbol>
+  <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15 9-2 5-4 1 2-5 4-1Z"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8.5 15.5a6 6 0 0 1 7 0"/><circle cx="12" cy="19" r="1"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 18a9 9 0 1 1 16 0"/><path d="m12 14 4-4"/><circle cx="12" cy="14" r="1.5"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14A8 8 0 1 1 10 4a6 6 0 0 0 10 10Z"/></symbol>
+  <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18Z"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="1"/><rect x="3" y="13" width="18" height="7" rx="1"/><path d="M7 7.5h.01M7 16.5h.01"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M6 6l1 15h10l1-15M10 11v6M14 11v6"/></symbol>
+</svg>
+
+<!-- boot sequence -->
+<div class="boot" id="boot" aria-hidden="true">
+  <div class="boot-box">
+    <div class="boot-line" data-line="DARKSEC FIELD SYSTEMS // NIGHTWATCH v2.3.6"> </div>
+    <div class="boot-line" data-line="MOUNTING LOCAL CORE ..... OK"> </div>
+    <div class="boot-line" data-line="CHECKING UPLINK ......... NONE REQUIRED"> </div>
+    <div class="boot-line" data-line="LOADING FIELD MODULES ... OK"> </div>
+    <div class="boot-line boot-go" data-line="OPERATOR. YOU ARE CLEARED."> </div>
+  </div>
+</div>
+
+<header class="hud" id="top">
+  <div class="progress" aria-hidden="true"><span id="scroll-progress"></span></div>
+  <div class="hud-inner wrap">
+    <a class="brand" href="#overview" aria-label="DarkSec NIGHTWATCH home">
+      <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true">
+        <path d="M24 3 42 9v12c0 11-7.5 19.5-18 24C13.5 40.5 6 32 6 21V9Z"/>
+        <circle cx="24" cy="22" r="7.5"/>
+        <path d="M24 10v6M24 28v6M12 22h6M30 22h6"/>
+      </svg>
+      <span class="brand-text"><b>DARKSEC</b><span>NIGHTWATCH // FIELD CONSOLE</span></span>
+    </a>
+    <nav class="nav" id="nav" aria-label="Sections">
+      <a href="#why">DOCTRINE</a>
+      <a href="#capabilities">CAPABILITIES</a>
+      <a href="#gallery">GALLERY</a>
+      <a href="#architecture">ARCHITECTURE</a>
+      <a href="#security">SECURITY</a>
+      <a href="#deploy">DEPLOY</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <div class="hud-actions">
+      <span class="sys-dot" title="Local core online" aria-hidden="true"></span>
+      <a class="btn btn-sm btn-primary" href="https://github.com/wickednull/DarkSec-Database" target="_blank" rel="noopener">
+        <svg class="ic"><use href="#i-branch"/></svg><span>GITHUB</span>
+      </a>
+      <button class="menu-btn" id="menu-btn" aria-label="Toggle menu" aria-expanded="false" aria-controls="nav">
+        <svg class="ic"><use href="#i-menu"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+  <!-- HERO -->
+  <section class="hero" id="overview">
+    <div class="hero-bg" aria-hidden="true"></div>
+    <div class="hero-grid wrap">
+      <div class="hero-copy">
+        <div class="kicker"><span class="kicker-line"></span>DARKSEC LABZ // FIELD OPERATIONS CONSOLE</div>
+        <h1 class="hero-title">NIGHT<span>WATCH</span></h1>
+        <div class="hero-sub">OFFLINE-FIRST <span class="sep">/</span> LOCAL-ONLY <span class="sep">/</span> FIELD-READY</div>
+        <p class="hero-lede">Your grid is gone. Your console isn't.</p>
+        <p class="hero-text">A self-hosted field console for when the internet, cloud services or a clean signal aren't part of the plan: offline maps, real radios, medical references, a full document library, encrypted notes, live intel when you have a link, and a local AI that never phones home.</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#deploy"><svg class="ic"><use href="#i-download"/></svg><span>DEPLOY LOCALLY</span></a>
+          <a class="btn" href="https://github.com/wickednull/DarkSec-Database" target="_blank" rel="noopener"><svg class="ic"><use href="#i-branch"/></svg><span>VIEW SOURCE</span></a>
+          <a class="btn btn-ghost" href="#capabilities"><span>FIELD MANUAL</span><svg class="ic"><use href="#i-arrow"/></svg></a>
+        </div>
+        <ul class="hero-chips">
+          <li><span class="dot" aria-hidden="true"></span>LOCAL-ONLY 127.0.0.1</li>
+          <li>OFFLINE-FIRST</li>
+          <li>NO TELEMETRY</li>
+          <li>ISC LICENSE</li>
+        </ul>
+      </div>
+
+      <div class="hero-hud">
+        <div class="hud-frame">
+          <div class="hud-frame-head"><span>CONSOLE // PREVIEW</span><span class="hud-live"><i aria-hidden="true"></i>LOCAL</span></div>
+          <div class="radar-wrap">
+            <canvas id="radar" width="480" height="340" aria-hidden="true"></canvas>
+            <div class="radar-labels" aria-hidden="true">
+              <span class="rl n">N</span><span class="rl e">E</span><span class="rl s">S</span><span class="rl w">W</span>
+            </div>
+            <div class="radar-badge" aria-hidden="true">SCAN <b>0360&deg;</b></div>
+          </div>
+          <div class="hud-readouts">
+            <div><span>CORE</span><b class="ok">ONLINE</b></div>
+            <div><span>NETWORK</span><b>OPTIONAL</b></div>
+            <div><span>UPLINK</span><b>LOCAL</b></div>
+            <div><span>TELEMETRY</span><b class="ok">NONE</b></div>
+          </div>
+          <div class="hud-log" aria-hidden="true">
+            <div><span class="t">00:00</span> sqlite :: fielddata/darksec.db <b class="ok">READY</b></div>
+            <div><span class="t">00:01</span> tile engine :: offline cache <b class="ok">READY</b></div>
+            <div><span class="t">00:02</span> sdr bridge :: no device <b class="warn">STANDBY</b></div>
+            <div><span class="t">00:03</span> vault :: sealed <b class="ok">LOCKED</b></div>
+            <div><span class="t">00:04</span> assistant :: ollama <b class="warn">OPTIONAL</b></div>
+            <div><span class="t">00:05</span> uplink :: 127.0.0.1 <b class="ok">BOUND</b></div>
+          </div>
+          <div class="hud-frame-foot">ILLUSTRATIVE HUD &middot; NO LIVE DATA</div>
+        </div>
+      </div>
+    </div>
+    <div class="hero-foot wrap">
+      <div class="hero-typed"><span class="prompt" aria-hidden="true">&gt;_</span><span id="typed">INITIALIZING FIELD CONSOLE...</span><span class="caret" aria-hidden="true"></span></div>
+      <div class="hero-meta">PYTHON 3.10+ &middot; FASTAPI &middot; SQLITE &middot; VANILLA JS &middot; ELECTRON</div>
+    </div>
+  </section>
+
+  <!-- TICKER -->
+  <div class="ticker" aria-hidden="true">
+    <div class="ticker-track">
+      <div class="ticker-group">
+        <span>SITREP COMMAND BOARD</span><i>&#9670;</i><span>DOCUMENT LIBRARY</span><i>&#9670;</i><span>SDR / SPECTRUM</span><i>&#9670;</i><span>FIELD MEDICINE</span><i>&#9670;</i><span>CBRN</span><i>&#9670;</i><span>OFFLINE MAPS</span><i>&#9670;</i><span>NAVIGATION</span><i>&#9670;</i><span>COMMUNICATIONS</span><i>&#9670;</i><span>LOCAL AI</span><i>&#9670;</i><span>ENCRYPTED VAULT</span><i>&#9670;</i><span>LOGISTICS</span><i>&#9670;</i><span>WEATHER</span><i>&#9670;</i><span>THREAT INTEL</span><i>&#9670;</i><span>LAN / MOBILE</span><i>&#9670;</i>
+      </div>
+      <div class="ticker-group">
+        <span>SITREP COMMAND BOARD</span><i>&#9670;</i><span>DOCUMENT LIBRARY</span><i>&#9670;</i><span>SDR / SPECTRUM</span><i>&#9670;</i><span>FIELD MEDICINE</span><i>&#9670;</i><span>CBRN</span><i>&#9670;</i><span>OFFLINE MAPS</span><i>&#9670;</i><span>NAVIGATION</span><i>&#9670;</i><span>COMMUNICATIONS</span><i>&#9670;</i><span>LOCAL AI</span><i>&#9670;</i><span>ENCRYPTED VAULT</span><i>&#9670;</i><span>LOGISTICS</span><i>&#9670;</i><span>WEATHER</span><i>&#9670;</i><span>THREAT INTEL</span><i>&#9670;</i><span>LAN / MOBILE</span><i>&#9670;</i>
+      </div>
+    </div>
+  </div>
+
+  <!-- DOCTRINE -->
+  <section class="section" id="why">
+    <div class="wrap">
+      <header class="section-head">
+        <div class="kicker">SEC.01 // OPERATING DOCTRINE</div>
+        <h2>Built for the worst day,<br>not the demo.</h2>
+        <p class="section-lede">Most software quietly assumes a network, a cloud account and a working grid. NIGHTWATCH assumes none of them. It is a complete field kit in one local application &mdash; documents, maps, radios, records, references and intelligence &mdash; designed to keep working when everything upstream stops answering.</p>
+      </header>
+      <div class="why-grid">
+        <article class="panel why-card reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-cloud"/></svg></span><span class="card-tag">DOCTRINE 01</span></div>
+          <h3>Offline is the default</h3>
+          <p>Not a degraded mode. Bundled world maps and vector layers, an in-place document library, cached intel with visible age, and hardware tools that speak for themselves &mdash; all without a connection.</p>
+        </article>
+        <article class="panel why-card reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-database"/></svg></span><span class="card-tag">DOCTRINE 02</span></div>
+          <h3>Your data is one file</h3>
+          <p>Records, settings, audit trail, chat history and the library index live in one portable SQLite database. Point <code>DARKSEC_DATA</code> at a USB stick and carry the whole kit with you.</p>
+        </article>
+        <article class="panel why-card reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-lock"/></svg></span><span class="card-tag">DOCTRINE 03</span></div>
+          <h3>Local-only perimeter</h3>
+          <p>The API binds to <code>127.0.0.1</code>: a per-launch token becomes an HttpOnly cookie, mutations require CSRF and origin checks, and LAN access is opt-in for trusted networks only. No telemetry, ever.</p>
+        </article>
+        <article class="panel why-card reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-radio"/></svg></span><span class="card-tag">DOCTRINE 04</span></div>
+          <h3>Hardware honesty</h3>
+          <p>No radio attached? The SDR module says <b>NO DEVICE</b> and returns an honest error. No fake spectrum, invented satellites or pretend GPS fixes &mdash; every reading carries its source and age.</p>
+        </article>
+        <article class="panel why-card reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-box"/></svg></span><span class="card-tag">DOCTRINE 05</span></div>
+          <h3>Custody, not lock-in</h3>
+          <p>Your existing PDF library is indexed where it sits and never modified. Records export as JSON or CSV, backups are plain files, and the whole runtime is open source under the ISC license.</p>
+        </article>
+        <article class="panel why-card reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-eye"/></svg></span><span class="card-tag">DOCTRINE 06</span></div>
+          <h3>The operator decides</h3>
+          <p>Transmit is hard-gated behind settings, legal attestation and a per-transmission confirmation. Purges require a typed phrase. Nothing leaves the machine unless you point it somewhere.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- CAPABILITIES -->
+  <section class="section section-alt" id="capabilities">
+    <div class="wrap">
+      <header class="section-head">
+        <div class="kicker">SEC.02 // CAPABILITY INVENTORY</div>
+        <h2>Seventeen systems.<br>One console.</h2>
+        <p class="section-lede">Every module shares the same local database, the same position, the same document index and the same security perimeter &mdash; so a note, a map pin, a patient record and a radio log all live in one coherent picture.</p>
+      </header>
+      <div class="filter-bar" role="tablist" aria-label="Filter capabilities">
+        <button class="filter-btn is-active" data-filter="all" role="tab" aria-selected="true">ALL SYSTEMS</button>
+        <button class="filter-btn" data-filter="core" role="tab" aria-selected="false">CORE</button>
+        <button class="filter-btn" data-filter="field" role="tab" aria-selected="false">FIELD</button>
+        <button class="filter-btn" data-filter="intel" role="tab" aria-selected="false">INTEL</button>
+        <button class="filter-btn" data-filter="comms" role="tab" aria-selected="false">COMMS</button>
+        <button class="filter-btn" data-filter="system" role="tab" aria-selected="false">SYSTEM</button>
+      </div>
+      <div class="module-grid" id="module-grid">
+        <article class="panel module-card reveal" data-cat="core">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-gauge"/></svg></span><span class="card-tag">CORE</span></div>
+          <h3>SITREP Command Board</h3>
+          <p>The whole command picture on one board: a bottom-line stance, readiness gauge, six live KPI cards, prioritized actions and an &ldquo;on the clock&rdquo; strip for sunset, check-ins, due tasks and expiries.</p>
+          <ul><li>Readiness weighted: threat 40% &middot; sustainment 30% &middot; intel 15% &middot; position 15%</li><li>Nearby cached events with distance and map links</li><li>Local weather plus a three-day model forecast</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="core">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-book"/></svg></span><span class="card-tag">CORE</span></div>
+          <h3>Document Library</h3>
+          <p>An in-place index of your PDFs, EPUBs, DjVu, CBZ, text and HTML with full-text search and a bundled PDF.js reader. Your original archive is shown read-only and is never rewritten or reorganized.</p>
+          <ul><li>Add any local folder in place, or upload into a managed library</li><li>SQLite FTS5 search with snippets and page-aware citations</li><li>On-demand OCR for scanned PDFs when tesseract is installed</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="core">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-search"/></svg></span><span class="card-tag">CORE</span></div>
+          <h3>Global Search</h3>
+          <p>One query across operator records, document text, manual guides, reference cards and radio frequencies. Press <kbd>/</kbd> anywhere, or <kbd>Ctrl+K</kbd> for the command palette, and <kbd>?</kbd> for the full shortcut sheet.</p>
+          <ul><li>Ranked results across every data domain</li><li>Deep links into the owning module</li><li>Keyboard-first navigation</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="core">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-note"/></svg></span><span class="card-tag">CORE</span></div>
+          <h3>Field Manual</h3>
+          <p>The knowledge base that ships with the console: sixteen local Markdown guides, forty quick-reference cards and thirteen equipment and event checklists &mdash; readable with no network and no model.</p>
+          <ul><li>Guides for medicine, comms, navigation, CBRN, water, power, knots, legal and more</li><li>Checklists with persistent state for real kits</li><li>Reference cards available from their related modules</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="core">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-map"/></svg></span><span class="card-tag">CORE</span></div>
+          <h3>Maps &amp; Offline Tiles</h3>
+          <p>A 2D canvas map and a 3D globe sharing one offline tile pipeline: bundled world satellite overview at low zoom, downloadable detail packs, labels overlay, saved views and PNG export.</p>
+          <ul><li>Read-only MBTiles archives and loose tile trees from USB</li><li>Resumable packs with pause, retry, per-tile logs and ETA</li><li>Tile validation, cache verification and per-source storage stats</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="field">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-compass"/></svg></span><span class="card-tag">FIELD</span></div>
+          <h3>Navigation Suite</h3>
+          <p>Grid conversion, celestial almanac, magnetic declination, resection, dead reckoning and tide estimation, with waypoints and GPX import/export. GPS fixes are labelled by provenance, never passed off as live tracking.</p>
+          <ul><li>WGS-84, UTM and MGRS display</li><li>Vendored WMM2025 declination model</li><li>Stale-fix detection with operator re-confirmation</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="comms">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-radio"/></svg></span><span class="card-tag">COMMS</span></div>
+          <h3>Communications</h3>
+          <p>A complete radio desk: twenty-nine bands, sixty common channels, phonetic alphabet, prowords, Q-codes, wilderness protocol, signal operating instruction plans and a station log.</p>
+          <ul><li>Reference frequencies and preloaded channels</li><li>SOI plans for nets and shifts</li><li>Radio log tied to the mission record</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="comms">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-wifi"/></svg></span><span class="card-tag">COMMS</span></div>
+          <h3>SDR / Spectrum</h3>
+          <p>A real spectrum cockpit for HackRF, RTL-SDR and network <code>rtl_tcp</code> receivers: live sweep and waterfall, click-to-tune, demodulated audio over WebSocket, IQ capture, recordings and ADS-B aircraft spotting.</p>
+          <ul><li>NFM, WFM, AM, USB and LSB with squelch</li><li>Managed dump1090/readsb; spotted aircraft history kept after stop</li><li>Transmit hard-gated by settings, attestation and confirmation</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="field">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-cross"/></svg></span><span class="card-tag">FIELD</span></div>
+          <h3>Field Medicine</h3>
+          <p>Patient registry, triage board, vitals trends, medication administration log and clinical calculators with reference cards. Local records for austere care &mdash; not a diagnosis or prescribing system.</p>
+          <ul><li>Linked patients, vitals and medication history</li><li>AVPU triage and trend charts</li><li>Calculators with stated assumptions</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="field">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-drop"/></svg></span><span class="card-tag">FIELD</span></div>
+          <h3>Water, Food &amp; Power</h3>
+          <p>Sustainment logs and calculators for the three things that keep a team alive: treatment and consumption records, stock levels, ration planning and power-system math.</p>
+          <ul><li>Water treatment and intake logs</li><li>Inventory stock and ration planning</li><li>Solar/battery/generator calculations</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="field">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-radiation"/></svg></span><span class="card-tag">FIELD</span></div>
+          <h3>CBRN</h3>
+          <p>Dose-rate logging, decay and fallout mathematics, protective-action guidance and iodine (KI) warnings for radiological and chemical events.</p>
+          <ul><li>Dose-rate history and cumulative exposure</li><li>Shelter/evacuation decision support</li><li>Clear warnings about the limits of field estimates</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="system">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-shield"/></svg></span><span class="card-tag">SYSTEM</span></div>
+          <h3>Security &amp; Vault</h3>
+          <p>AES-256-GCM encrypted notes with a PBKDF2-HMAC-SHA256 key (600,000 iterations, RAM only), an incident log, OPSEC controls, a local audit trail and a phrase-gated purge.</p>
+          <ul><li>Vault key is never written to disk</li>
+          <li>Optional encrypted chat history</li>
+          <li>Honest limits: no duress code, no remote wipe, no secure erase</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="field">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-box"/></svg></span><span class="card-tag">FIELD</span></div>
+          <h3>Logistics</h3>
+          <p>Mission tasks with recurrence, a cache register, offline trip plans with local check-in deadlines, maintenance and expiry due-lists, low-stock views, backups and JSON/CSV export.</p>
+          <ul><li>Recurring tasks roll forward when completed</li><li>Check-ins stay local &mdash; nothing is sent off-site</li><li>Replace or merge restore with linked-record remapping</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="intel">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-sun"/></svg></span><span class="card-tag">INTEL</span></div>
+          <h3>Weather &amp; Environment</h3>
+          <p>Manual observations and charts, a three-day Open-Meteo forecast, hourly air-quality trend, and auto-synced NOAA/NWS/USGS/GDACS feeds with offline caching and visible data age.</p>
+          <ul><li>Works from cached data with no link</li><li>Nowcast calculators for field estimates</li><li>Per-source freshness in feed health</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="intel">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-globe"/></svg></span><span class="card-tag">INTEL</span></div>
+          <h3>Threat Intelligence</h3>
+          <p>Cached public feeds from USGS, NOAA SWPC, NWS, GDACS, EONET, RSOE EDIS, Smithsonian/USGS volcanoes, Safecast, WHO, ReliefWeb and world news, distilled into a weighted local threat index.</p>
+          <ul><li>Solar and day/night state, Kp and R/S/G scales</li><li>Live media-derived conflict (GDELT) vs verified (UCDP) layers</li><li>DEFCON tracker and configurable critical-event radius</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="system">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-cpu"/></svg></span><span class="card-tag">SYSTEM</span></div>
+          <h3>Delamain &middot; Local AI</h3>
+          <p>An optional assistant backed by a local Ollama instance: it detects installed models, accepts vision models, can generate images, speaks through browser or Piper/espeak voices, and sees cached intelligence context.</p>
+          <ul><li>Three editable personalities, up to twelve</li><li>Guarded tools: search/OCR the library, save log entries and vault notes with rate limits</li><li>Zero cloud dependency &mdash; local endpoints only</li></ul>
+        </article>
+        <article class="panel module-card reveal" data-cat="system">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-phone"/></svg></span><span class="card-tag">SYSTEM</span></div>
+          <h3>LAN &amp; Mobile</h3>
+          <p>Optional LAN access turns a phone or tablet into a second console on a trusted network, with easy access or a token URL, a QR code, PWA installation and a temporary HTTPS page for sharing the phone's GPS fix.</p>
+          <ul><li>Easy access can be switched off for token-only clients</li><li>OPSEC mode disables LAN access entirely</li><li>Phone fixes are applied with provenance, not as live tracking</li></ul>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- NUMBERS -->
+  <section class="section numbers" id="numbers">
+    <div class="wrap">
+      <header class="section-head section-head-sm">
+        <div class="kicker">SEC.03 // SYSTEM PROFILE</div>
+        <h2>The kit, by the numbers.</h2>
+      </header>
+      <div class="stat-grid">
+        <div class="stat reveal"><b data-count="242">0</b><span>API ENDPOINTS</span></div>
+        <div class="stat reveal"><b data-count="324">0</b><span>AUTOMATED TESTS</span></div>
+        <div class="stat reveal"><b data-count="36">0</b><span>SQLITE TABLES</span></div>
+        <div class="stat reveal"><b data-count="32" data-suffix="K+">0</b><span>LINES OF PYTHON</span></div>
+        <div class="stat reveal"><b data-count="24" data-suffix="K">0</b><span>LINES OF UI JAVASCRIPT</span></div>
+        <div class="stat reveal"><b data-count="18">0</b><span>THEMES, DARK &amp; LIGHT</span></div>
+        <div class="stat reveal"><b data-count="29">0</b><span>RADIO BANDS</span></div>
+        <div class="stat reveal"><b data-count="40">0</b><span>QUICK-REFERENCE CARDS</span></div>
+      </div>
+      <p class="numbers-note">Counts taken from the source tree at release 2.3.6. The console is a single local process serving a bundled interface &mdash; no build step, no external CDN, no accounts.</p>
+    </div>
+  </section>
+
+  <!-- GALLERY -->
+  <section class="section section-alt" id="gallery">
+    <div class="wrap">
+      <header class="section-head">
+        <div class="kicker">SEC.04 // VISUAL RECORD</div>
+        <h2>Look at the console.</h2>
+        <p class="section-lede">Captured from a demo profile at 1600&nbsp;px. No real operator position or vault contents are shown. Click any frame to open it full size.</p>
+      </header>
+      <div class="gallery" id="gallery-grid">
+        <figure class="shot wide reveal" tabindex="0" role="button" aria-label="Open screenshot: SITREP command board" data-caption="SITREP // COMMAND BOARD &mdash; readiness, KPIs, prioritized actions and the on-the-clock strip in one view.">
+          <img src="screenshots/situation-report.png" alt="DarkSec NIGHTWATCH situation report dashboard with readiness gauge, KPI cards and prioritized actions" loading="lazy">
+          <figcaption><span>SITREP // COMMAND BOARD</span><b>VIEW</b></figcaption>
+        </figure>
+        <figure class="shot reveal" tabindex="0" role="button" aria-label="Open screenshot: World map" data-caption="MAP // WORLD &mdash; the 2D canvas map with cached intel, aircraft, satellites and event layers.">
+          <img src="screenshots/map-world.png" alt="DarkSec world map view with dark vector map and intelligence overlays" loading="lazy">
+          <figcaption><span>MAP // WORLD</span><b>VIEW</b></figcaption>
+        </figure>
+        <figure class="shot reveal" tabindex="0" role="button" aria-label="Open screenshot: Focused map" data-caption="MAP // FOCUS &mdash; focused offline view with saved views, labels overlay and position marker.">
+          <img src="screenshots/map-focused.png" alt="DarkSec focused offline map view with detail tiles and overlays" loading="lazy">
+          <figcaption><span>MAP // FOCUS</span><b>VIEW</b></figcaption>
+        </figure>
+        <figure class="shot reveal" tabindex="0" role="button" aria-label="Open screenshot: Document library" data-caption="LIBRARY // DOCUMENT INDEX &mdash; full-text search, collections and the bundled PDF.js reader.">
+          <img src="screenshots/document-library.png" alt="DarkSec document library interface with search and document collections" loading="lazy">
+          <figcaption><span>LIBRARY // DOCUMENT INDEX</span><b>VIEW</b></figcaption>
+        </figure>
+        <figure class="shot reveal" tabindex="0" role="button" aria-label="Open screenshot: Delamain assistant" data-caption="DELAMAIN // LOCAL AI &mdash; Ollama-backed assistant with personalities, tools and voice controls.">
+          <img src="screenshots/delamain.png" alt="Delamain local AI assistant chat interface in the DarkSec console" loading="lazy">
+          <figcaption><span>DELAMAIN // LOCAL AI</span><b>VIEW</b></figcaption>
+        </figure>
+        <figure class="shot reveal" tabindex="0" role="button" aria-label="Open screenshot: DEFCON tracker" data-caption="DEFCON // THREAT TRACKER &mdash; cached public feeds distilled into a local threat picture.">
+          <img src="screenshots/defcon-tracker.png" alt="DarkSec DEFCON threat tracker with world event indicators" loading="lazy">
+          <figcaption><span>DEFCON // THREAT TRACKER</span><b>VIEW</b></figcaption>
+        </figure>
+        <figure class="shot reveal" tabindex="0" role="button" aria-label="Open screenshot: Security and vault" data-caption="SECURITY // VAULT &mdash; encrypted notes, incidents, OPSEC posture and the phrase-gated purge.">
+          <img src="screenshots/security-vault.png" alt="DarkSec Security and Vault screen with encrypted notes interface" loading="lazy">
+          <figcaption><span>SECURITY // VAULT</span><b>VIEW</b></figcaption>
+        </figure>
+        <figure class="shot reveal" tabindex="0" role="button" aria-label="Open screenshot: Global search" data-caption="SEARCH // GLOBAL &mdash; one query across records, documents, manuals, references and frequencies.">
+          <img src="screenshots/global-search.png" alt="DarkSec global search results across records and documents" loading="lazy">
+          <figcaption><span>SEARCH // GLOBAL</span><b>VIEW</b></figcaption>
+        </figure>
+        <figure class="shot reveal" tabindex="0" role="button" aria-label="Open screenshot: Operations view" data-caption="SITREP // OPERATIONS &mdash; trips, check-ins, tasks, incidents, log and sustainment in one tab set.">
+          <img src="screenshots/situation-report-operations.png" alt="DarkSec situation report operations tab with tasks, trips and sustainment" loading="lazy">
+          <figcaption><span>SITREP // OPERATIONS</span><b>VIEW</b></figcaption>
+        </figure>
+        <figure class="shot reveal" tabindex="0" role="button" aria-label="Open screenshot: Daylight theme" data-caption="THEMES // DAYLIGHT &mdash; the light palette for bright environments and long reads.">
+          <img src="screenshots/situation-report-light.png" alt="DarkSec situation report in the Daylight light theme" loading="lazy">
+          <figcaption><span>THEMES // DAYLIGHT</span><b>VIEW</b></figcaption>
+        </figure>
+        <figure class="shot reveal" tabindex="0" role="button" aria-label="Open screenshot: Plum theme" data-caption="THEMES // PLUM &mdash; one of eighteen dark and light themes with switchable accents.">
+          <img src="screenshots/situation-report-plum.png" alt="DarkSec situation report in the Plum dark theme" loading="lazy">
+          <figcaption><span>THEMES // PLUM</span><b>VIEW</b></figcaption>
+        </figure>
+        <figure class="shot reveal" tabindex="0" role="button" aria-label="Open screenshot: Delamain in Plum theme" data-caption="DELAMAIN // PLUM &mdash; the assistant view with the plum palette and green accent.">
+          <img src="screenshots/delamain-plum.png" alt="Delamain assistant interface in the Plum theme" loading="lazy">
+          <figcaption><span>DELAMAIN // PLUM</span><b>VIEW</b></figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- ARCHITECTURE -->
+  <section class="section" id="architecture">
+    <div class="wrap">
+      <header class="section-head">
+        <div class="kicker">SEC.05 // ARCHITECTURE</div>
+        <h2>Boring on purpose.</h2>
+        <p class="section-lede">One Python process, one SQLite file, one bundled interface. The desktop shell is Electron, but nothing depends on it: the same console runs in any browser on the loopback interface. There is no build step for the UI and no external CDN at runtime.</p>
+      </header>
+      <div class="arch">
+        <div class="arch-layer reveal">
+          <div class="arch-label"><span>01</span>ACCESS</div>
+          <div class="arch-body">
+            <div class="arch-item"><svg class="ic"><use href="#i-terminal"/></svg>Electron desktop shell</div>
+            <div class="arch-item"><svg class="ic"><use href="#i-globe"/></svg>Any local browser</div>
+            <div class="arch-item"><svg class="ic"><use href="#i-phone"/></svg>LAN / mobile PWA</div>
+          </div>
+        </div>
+        <div class="arch-layer reveal">
+          <div class="arch-label"><span>02</span>LOCAL API</div>
+          <div class="arch-body">
+            <div class="arch-item arch-wide"><svg class="ic"><use href="#i-server"/></svg><span>FastAPI / uvicorn on <code>127.0.0.1</code> &middot; 242 routes &middot; token &rarr; HttpOnly cookie &middot; CSRF &middot; origin &amp; host checks &middot; CSP</span></div>
+          </div>
+        </div>
+        <div class="arch-layer reveal">
+          <div class="arch-label"><span>03</span>SERVICE CORE</div>
+          <div class="arch-body">
+            <div class="arch-item"><svg class="ic"><use href="#i-database"/></svg>SQLite (WAL)</div>
+            <div class="arch-item"><svg class="ic"><use href="#i-book"/></svg>Library indexer / FTS5</div>
+            <div class="arch-item"><svg class="ic"><use href="#i-map"/></svg>Tile engine / MBTiles</div>
+            <div class="arch-item"><svg class="ic"><use href="#i-globe"/></svg>Feed sync / intel</div>
+            <div class="arch-item"><svg class="ic"><use href="#i-radio"/></svg>SDR process control</div>
+            <div class="arch-item"><svg class="ic"><use href="#i-shield"/></svg>Vault / audit</div>
+            <div class="arch-item"><svg class="ic"><use href="#i-cpu"/></svg>Assistant bridge</div>
+            <div class="arch-item"><svg class="ic"><use href="#i-cross"/></svg>Calculators / records</div>
+          </div>
+        </div>
+        <div class="arch-layer reveal">
+          <div class="arch-label"><span>04</span>LOCAL TOOLCHAIN</div>
+          <div class="arch-body">
+            <div class="arch-item">pdftotext / pypdf</div>
+            <div class="arch-item">tesseract OCR</div>
+            <div class="arch-item">djvulibre</div>
+            <div class="arch-item">ffmpeg / sox</div>
+            <div class="arch-item">hackrf_* / rtl_*</div>
+            <div class="arch-item">dump1090 / readsb</div>
+            <div class="arch-item">Ollama (optional)</div>
+            <div class="arch-item">Piper / espeak-ng</div>
+          </div>
+        </div>
+        <div class="arch-layer reveal">
+          <div class="arch-label"><span>05</span>DATA PLANE</div>
+          <div class="arch-body">
+            <div class="arch-item arch-wide"><svg class="ic"><use href="#i-database"/></svg><span><code>fielddata/</code> &mdash; darksec.db &middot; uploads &middot; recordings &middot; backups &middot; logs <span class="arch-plus">+</span> read-only document library indexed in place</span></div>
+          </div>
+        </div>
+      </div>
+      <p class="arch-note">Relocate the writable tree anywhere with <code>DARKSEC_DATA</code>; add library roots with <code>DARKSEC_LIBRARY</code>. Nothing in the document archive is moved or rewritten.</p>
+    </div>
+  </section>
+
+  <!-- SECURITY -->
+  <section class="section section-alt" id="security">
+    <div class="wrap">
+      <header class="section-head">
+        <div class="kicker">SEC.06 // SECURITY MODEL</div>
+        <h2>Encrypted where it matters.<br>Honest about where it doesn't.</h2>
+        <p class="section-lede">NIGHTWATCH protects the perimeter and the vault, and it tells you exactly what that means. No security theater, no unverifiable promises.</p>
+      </header>
+      <div class="sec-grid">
+        <div class="panel sec-panel reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-shield"/></svg></span><span class="card-tag">PERIMETER</span></div>
+          <h3>Local by construction</h3>
+          <ul class="check-list">
+            <li>API binds to <code>127.0.0.1</code> by default</li>
+            <li>Random per-launch token exchanged for an HttpOnly cookie</li>
+            <li>Mutations require same-origin or a CSRF token</li>
+            <li>Host-header and cross-origin checks enforced</li>
+            <li>CSP and related security headers on responses</li>
+            <li>Optional LAN access is opt-in and can require a token</li>
+            <li>Zero telemetry in the codebase</li>
+          </ul>
+        </div>
+        <div class="panel sec-panel reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-key"/></svg></span><span class="card-tag">VAULT</span></div>
+          <h3>Operator vault</h3>
+          <div class="spec">
+            <div><span>Cipher</span><b>AES-256-GCM</b></div>
+            <div><span>KDF</span><b>PBKDF2-HMAC-SHA256</b></div>
+            <div><span>Iterations</span><b>600,000</b></div>
+            <div><span>Key lifetime</span><b>RAM only</b></div>
+            <div><span>Notes</span><b>Encrypted at rest</b></div>
+            <div><span>Chat history</span><b>Optional encryption</b></div>
+            <div><span>Locking</span><b>Manual or shutdown</b></div>
+            <div><span>Recovery</span><b>None by design</b></div>
+          </div>
+          <p class="tiny-note">Change-passphrase re-encrypts every note before replacing the verifier; a failure aborts the whole change.</p>
+        </div>
+        <div class="panel sec-panel sec-warn reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-alert"/></svg></span><span class="card-tag">LIMITS</span></div>
+          <h3>What it does not do</h3>
+          <ul class="cross-list">
+            <li>No recovery key, duress code or plausible deniability</li>
+            <li>No remote wipe or secure erase</li>
+            <li>Does not encrypt ordinary records, logs, recordings or documents</li>
+            <li>Does not defeat a compromised OS, keylogger, screen capture or memory forensics</li>
+            <li>Does not replace full-disk encryption or physical security</li>
+            <li>Purge does not erase free disk blocks, SSD wear-level areas, snapshots or existing backups</li>
+          </ul>
+          <p class="tiny-note">A weak passphrase defeats every layer above it. Use a long, unique phrase.</p>
+        </div>
+        <div class="panel sec-panel reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-trash"/></svg></span><span class="card-tag">CUSTODY</span></div>
+          <h3>Deliberate destruction</h3>
+          <p>Purge is for compromise, handover or a deliberate reset &mdash; not routine cleanup.</p>
+          <ul class="check-list">
+            <li>Typed <code>PURGE</code> confirmation is required</li>
+            <li>Operator purge removes records, vault, uploads and recordings; keeps the library index</li>
+            <li>Full purge also destroys the library metadata and FTS index</li>
+            <li>Document files themselves are never deleted by the application</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FIELD KIT -->
+  <section class="section" id="fieldkit">
+    <div class="wrap">
+      <header class="section-head">
+        <div class="kicker">SEC.07 // FIELD KIT</div>
+        <h2>Runs on what you carry.</h2>
+        <p class="section-lede">A laptop, a Raspberry Pi, a ClockworkPi uConsole &mdash; the console is happy anywhere Python runs. Radios and extras are optional and detected at runtime.</p>
+      </header>
+      <div class="kit-grid">
+        <article class="panel kit-card reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-cpu"/></svg></span><span class="card-tag">COMPUTE</span></div>
+          <h3>Hosts</h3>
+          <ul>
+            <li>Linux, macOS and Windows desktops</li>
+            <li>Raspberry Pi 4/5 and CM4/CM5 handhelds such as the uConsole</li>
+            <li>Python 3.10+; Node.js only for the Electron shell</li>
+          </ul>
+        </article>
+        <article class="panel kit-card reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-radio"/></svg></span><span class="card-tag">RADIO</span></div>
+          <h3>Receivers</h3>
+          <ul>
+            <li>HackRF One / Jawbreaker</li>
+            <li>RTL-SDR (R820T, R828D, E4000, FC001x)</li>
+            <li>Network <code>rtl_tcp</code> receivers; SoapySDR inventory</li>
+            <li>ADS-B via dump1090 / readsb</li>
+          </ul>
+        </article>
+        <article class="panel kit-card reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-phone"/></svg></span><span class="card-tag">SENSORS</span></div>
+          <h3>Position &amp; voice</h3>
+          <ul>
+            <li>Phone GPS shared from the mobile browser over temporary HTTPS</li>
+            <li>Saved fixes with age, accuracy and provenance</li>
+            <li>Browser voices, Piper neural voices or espeak-ng</li>
+            <li>Ollama for the optional local assistant</li>
+          </ul>
+        </article>
+        <article class="panel kit-card reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-box"/></svg></span><span class="card-tag">PORTABLE</span></div>
+          <h3>Carry kit</h3>
+          <ul>
+            <li>USB tile cache on an external drive</li>
+            <li>MBTiles archives read in place</li>
+            <li><code>tools/usb/</code> builds a complete stick: app, library, data and relocatable Python runtimes for Windows, Linux and macOS, plus a bootable Debian kiosk ISO</li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- SIGNAL INTAKE -->
+  <section class="section section-alt" id="intel">
+    <div class="wrap">
+      <header class="section-head">
+        <div class="kicker">SEC.08 // SIGNAL INTAKE</div>
+        <h2>Ears in the field,<br>not a black box.</h2>
+        <p class="section-lede">When a link exists, NIGHTWATCH pulls public feeds into the local cache and marks every item with its source age. When the link is gone, the last picture stays readable &mdash; clearly dated.</p>
+      </header>
+      <div class="feed-cloud reveal">
+        <span>USGS earthquakes</span><span>NOAA SWPC</span><span>NWS alerts</span><span>GDACS</span><span>NASA EONET</span><span>RSOE EDIS</span><span>Smithsonian / USGS volcanoes</span><span>Safecast</span><span>WHO news</span><span>ReliefWeb</span><span>GDELT 2.0</span><span>UCDP candidate events</span><span>Open-Meteo weather</span><span>Open-Meteo air quality</span><span>OpenSky aircraft</span><span>CelesTrak TLE</span><span>BBC</span><span>Guardian</span><span>France24</span><span>DW</span><span>Al Jazeera</span><span>Crisis Group</span>
+      </div>
+      <div class="intel-grid">
+        <article class="panel reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-layers"/></svg></span><span class="card-tag">TWO LAYERS</span></div>
+          <h3>Live vs verified</h3>
+          <p>Conflict reporting is deliberately split: <b>GDELT 2.0</b> is a live, media-derived layer (amber diamonds), while <b>UCDP Candidate Events</b> is a monthly verified layer that lags weeks (orange diamonds). Both are labelled on the map and are never presented as confirmed targeting data.</p>
+        </article>
+        <article class="panel reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-clock"/></svg></span><span class="card-tag">FRESHNESS</span></div>
+          <h3>Age is always shown</h3>
+          <p>Fetch age and data age are treated as different things. A feed can fetch successfully while every item in it is months old &mdash; community radiation reports are a good example &mdash; so the console surfaces both instead of presenting an old snapshot as current.</p>
+        </article>
+        <article class="panel reveal">
+          <div class="card-top"><span class="card-ic"><svg class="ic"><use href="#i-satellite"/></svg></span><span class="card-tag">MOVING TRACKS</span></div>
+          <h3>Aircraft &amp; satellites</h3>
+          <p>OpenSky aircraft and CelesTrak satellite elements are cached locally; the client dead-reckons positions between updates and satellite ground velocity comes from local SGP4 propagation. A light snapshot endpoint refreshes moving tracks without re-fetching the whole intel picture.</p>
+        </article>
+      </div>
+      <p class="tiny-note center">Public third-party sources. The application does not operate or verify them and cannot guarantee their availability or accuracy.</p>
+    </div>
+  </section>
+
+  <!-- DEPLOY -->
+  <section class="section" id="deploy">
+    <div class="wrap">
+      <header class="section-head">
+        <div class="kicker">SEC.09 // DEPLOYMENT</div>
+        <h2>Deploy in minutes.<br>Operate for years.</h2>
+        <p class="section-lede">The installer sets up the Python environment, document tools (poppler, tesseract, djvulibre, ffmpeg, sox), Node for the desktop shell, and validates the host with <code>tools/doctor.py</code>. It supports apt, dnf, pacman, zypper, apk and Homebrew.</p>
+      </header>
+      <div class="deploy-grid">
+        <div class="term reveal">
+          <div class="term-head"><span class="tdot r"></span><span class="tdot y"></span><span class="tdot g"></span><span class="term-title">TTY-01 // INSTALL</span><button class="copy-btn" data-copy aria-label="Copy install commands"><svg class="ic"><use href="#i-copy"/></svg><span>COPY</span></button></div>
+          <pre><code>git clone https://github.com/wickednull/DarkSec-Database.git
+cd DarkSec-Database
+
+./install.sh              # runtime + PDF/OCR/DjVu tools
+./install.sh --with-sdr   # optional radio / GPS tools
+./install.sh --no-system  # skip system packages</code></pre>
+        </div>
+        <div class="term reveal">
+          <div class="term-head"><span class="tdot r"></span><span class="tdot y"></span><span class="tdot g"></span><span class="term-title">TTY-02 // LAUNCH</span><button class="copy-btn" data-copy aria-label="Copy launch commands"><svg class="ic"><use href="#i-copy"/></svg><span>COPY</span></button></div>
+          <pre><code>./launch-web.sh          # browser console
+./launch-desktop.sh      # Electron shell
+
+# or run the backend directly:
+python3 -m darksec --port 8765
+
+# trusted-network phone / tablet access:
+python3 -m darksec --lan</code></pre>
+        </div>
+        <div class="term reveal">
+          <div class="term-head"><span class="tdot r"></span><span class="tdot y"></span><span class="tdot g"></span><span class="term-title">TTY-03 // DESKTOP BUILD</span><button class="copy-btn" data-copy aria-label="Copy desktop commands"><svg class="ic"><use href="#i-copy"/></svg><span>COPY</span></button></div>
+          <pre><code>npm install     # once
+npm run dist    # optional AppImage / NSIS package</code></pre>
+        </div>
+        <div class="term reveal">
+          <div class="term-head"><span class="tdot r"></span><span class="tdot y"></span><span class="tdot g"></span><span class="term-title">TTY-04 // DEVELOP</span><button class="copy-btn" data-copy aria-label="Copy development commands"><svg class="ic"><use href="#i-copy"/></svg><span>COPY</span></button></div>
+          <pre><code>python3 -m pip install -r requirements-dev.txt
+npm run check     # JS syntax + Python compile + selfcheck
+npm run test      # API regression suite
+npm run check:all # both, plus release checks</code></pre>
+        </div>
+      </div>
+      <div class="req-row">
+        <span class="req"><b>PYTHON</b> 3.10+</span>
+        <span class="req"><b>NODE</b> desktop shell only</span>
+        <span class="req"><b>OS</b> Linux &middot; macOS &middot; Windows</span>
+        <span class="req"><b>NETWORK</b> optional</span>
+      </div>
+      <p class="tiny-note">Run the backend against a throwaway data directory while testing: <code>DARKSEC_DATA=/tmp/darksec-test PYTHONPATH=. python3 -m darksec --port 8765 --token testtoken --no-index</code></p>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section class="section section-alt" id="faq">
+    <div class="wrap">
+      <header class="section-head">
+        <div class="kicker">SEC.10 // BRIEFING</div>
+        <h2>Questions from the field.</h2>
+      </header>
+      <div class="faq">
+        <details class="reveal">
+          <summary><span>Does it need the internet?</span><svg class="ic"><use href="#i-chevron"/></svg></summary>
+          <p>No. The console, document library, maps and every tool work offline. Network features &mdash; public intel feeds, weather, geocoding, tile downloads and the optional AI pull &mdash; are enhancements that cache their results for later offline use. Auto-sync pauses when offline and in OPSEC mode.</p>
+        </details>
+        <details class="reveal">
+          <summary><span>Where does my data live?</span><svg class="ic"><use href="#i-chevron"/></svg></summary>
+          <p>In <code>fielddata/</code> next to the application by default: one SQLite database plus uploads, recordings, backups and logs. Set <code>DARKSEC_DATA</code> to relocate the whole writable tree &mdash; a USB stick works. Nothing is uploaded anywhere.</p>
+        </details>
+        <details class="reveal">
+          <summary><span>Can I use my existing PDF library?</span><svg class="ic"><use href="#i-chevron"/></svg></summary>
+          <p>Yes. Point it at any folder and the files are indexed in place &mdash; never moved, renamed or rewritten. The bundled archive is read-only. Extra roots can be added from the Library screen or with <code>DARKSEC_LIBRARY</code>.</p>
+        </details>
+        <details class="reveal">
+          <summary><span>What hardware do I need?</span><svg class="ic"><use href="#i-chevron"/></svg></summary>
+          <p>Any Linux, macOS or Windows machine that runs Python 3.10+. It is comfortable on a Raspberry Pi or a uConsole handheld. SDR features need a HackRF, RTL-SDR or <code>rtl_tcp</code> server; ADS-B needs dump1090 or readsb; the AI assistant needs a local Ollama instance. Everything else degrades gracefully and tells you what is missing.</p>
+        </details>
+        <details class="reveal">
+          <summary><span>Does the AI send my data to the cloud?</span><svg class="ic"><use href="#i-chevron"/></svg></summary>
+          <p>No. Delamain talks only to a local Ollama endpoint (default <code>http://127.0.0.1:11434</code>). Only local endpoints are accepted. The assistant is entirely optional &mdash; the console is fully functional without a model.</p>
+        </details>
+        <details class="reveal">
+          <summary><span>Why doesn't the vault auto-lock after a timeout?</span><svg class="ic"><use href="#i-chevron"/></svg></summary>
+          <p>It is a deliberate choice: the key stays in RAM until you lock it or the process exits, so long field sessions aren't interrupted. The SITREP board reminds you when the vault is open, and the README is explicit that you should lock it when you're done handling sensitive notes. There is no idle auto-lock.</p>
+        </details>
+        <details class="reveal">
+          <summary><span>Can I run it on my phone?</span><svg class="ic"><use href="#i-chevron"/></svg></summary>
+          <p>As a browser client over LAN, yes: <code>--lan</code> or Settings &rarr; LAN / mobile access, then install it to your home screen as a PWA. The backend still runs on your computer. Use it only on a trusted private network &mdash; there is no account system.</p>
+        </details>
+        <details class="reveal">
+          <summary><span>Is this a replacement for training or emergency services?</span><svg class="ic"><use href="#i-chevron"/></svg></summary>
+          <p>No. It is a planning and record-keeping tool, not a replacement for training, current official guidance, a clinician, a licensed radio operator or a calibrated instrument. In a real emergency, contact local emergency services first if you can. Radio transmission, medical care, water treatment, electrical work and CBRN response all carry legal and physical risk.</p>
+        </details>
+        <details class="reveal">
+          <summary><span>Is it really free?</span><svg class="ic"><use href="#i-chevron"/></svg></summary>
+          <p>Yes &mdash; ISC licensed open source. Use it, fork it, ship it with attribution. The optional AI models, map providers and bundled third-party documents may have their own licenses; check before redistribution.</p>
+        </details>
+      </div>
+      <div class="cta-band reveal">
+        <div>
+          <div class="kicker">END OF BRIEFING</div>
+          <h3>Take the console into the field.</h3>
+          <p>Clone it, run the installer, bring a radio if you have one.</p>
+        </div>
+        <div class="cta-actions">
+          <a class="btn btn-primary" href="https://github.com/wickednull/DarkSec-Database" target="_blank" rel="noopener"><svg class="ic"><use href="#i-branch"/></svg><span>GET NIGHTWATCH</span></a>
+          <a class="btn" href="https://github.com/wickednull/DarkSec-Database/blob/main/README.md" target="_blank" rel="noopener"><span>READ THE MANUAL</span><svg class="ic"><use href="#i-arrow"/></svg></a>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap">
+    <div class="footer-top">
+      <a class="brand" href="#overview" aria-label="Back to top">
+        <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true">
+          <path d="M24 3 42 9v12c0 11-7.5 19.5-18 24C13.5 40.5 6 32 6 21V9Z"/>
+          <circle cx="24" cy="22" r="7.5"/>
+          <path d="M24 10v6M24 28v6M12 22h6M30 22h6"/>
+        </svg>
+        <span class="brand-text"><b>DARKSEC</b><span>NIGHTWATCH // FIELD CONSOLE</span></span>
+      </a>
+      <nav class="footer-links" aria-label="Project links">
+        <a href="https://github.com/wickednull/DarkSec-Database" target="_blank" rel="noopener">GITHUB</a>
+        <a href="https://github.com/wickednull/DarkSec-Database/issues" target="_blank" rel="noopener">ISSUES</a>
+        <a href="https://github.com/wickednull/DarkSec-Database/blob/main/README.md" target="_blank" rel="noopener">README</a>
+        <a href="https://github.com/wickednull/DarkSec-Database/blob/main/docs/INSTALL.md" target="_blank" rel="noopener">INSTALL</a>
+        <a href="https://github.com/wickednull/DarkSec-Database/blob/main/LICENSE" target="_blank" rel="noopener">ISC LICENSE</a>
+      </nav>
+    </div>
+    <div class="footer-word" aria-hidden="true">NIGHTWATCH</div>
+    <p class="footer-note">A planning and record-keeping tool &mdash; not a replacement for training, current official guidance, a clinician, a licensed radio operator or a calibrated instrument. Radio transmission, medical care, water treatment, electrical work and CBRN response carry legal and physical risk. Verify everything in the field.</p>
+    <div class="footer-bottom">
+      <span>&copy; <span id="year">2026</span> DARKSEC LABZ &middot; BUILT BY WICKEDNULL</span>
+      <span class="footer-status"><i aria-hidden="true"></i>LOCAL SYSTEMS NOMINAL</span>
+    </div>
+  </div>
+</footer>
+
+<!-- lightbox -->
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot viewer" hidden>
+  <button class="lb-btn lb-close" id="lb-close" aria-label="Close viewer"><svg class="ic"><use href="#i-close"/></svg></button>
+  <button class="lb-btn lb-prev" id="lb-prev" aria-label="Previous screenshot"><svg class="ic"><use href="#i-arrow"/></svg></button>
+  <figure class="lb-figure">
+    <img id="lb-img" alt="">
+    <figcaption id="lb-cap"></figcaption>
+  </figure>
+  <button class="lb-btn lb-next" id="lb-next" aria-label="Next screenshot"><svg class="ic"><use href="#i-arrow"/></svg></button>
+</div>
+
+<script src="assets/site.js" defer></script>
+</body>
+</html>
