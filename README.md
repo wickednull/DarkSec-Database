@@ -417,3 +417,8 @@ Run the backend against a throwaway data directory while testing:
 DARKSEC_DATA=/tmp/darksec-test PYTHONPATH=. \
   python3 -m darksec --port 8765 --token testtoken --no-index
 ```
+
+## License
+
+ISC License &mdash; see [LICENSE](LICENSE) for the full text.
+
