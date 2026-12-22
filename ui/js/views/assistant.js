@@ -8,7 +8,7 @@ function csrfToken() {
   return m ? decodeURIComponent(m[1]) : "";
 }
 
-const chatSession = { conversationId: null, messages: [], selectedModel: "", think: null, includeContext: false, sending: false, creatingConversation: false, epoch: 0, abortController: null, pendingImages: [], recognizing: false, imageMode: null, capabilities: [], capsModel: "", autoRead: false, convFilter: "" };
+const chatSession = { conversationId: null, messages: [], selectedModel: "", think: null, includeContext: false, planFirst: false, editingIndex: null, sending: false, creatingConversation: false, epoch: 0, abortController: null, pendingImages: [], recognizing: false, imageMode: null, capabilities: [], capsModel: "", autoRead: false, convFilter: "" };
 
 function nowTs() { return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
 
@@ -118,10 +118,10 @@ function parseStoredMeta(raw) {
   if (text.startsWith("{")) {
     try {
       const data = JSON.parse(text);
-      return { doneReason: data.done_reason || "", sources: Array.isArray(data.sources) ? data.sources : [] };
+      return { doneReason: data.done_reason || "", sources: Array.isArray(data.sources) ? data.sources : [], plan: !!data.plan };
     } catch {}
   }
-  return { doneReason: text, sources: [] };
+  return { doneReason: text, sources: [], plan: false };
 }
 
 function renderSources(sources) {
@@ -181,6 +181,7 @@ export async function render(root) {
         setTimeout(() => document.getElementById("set-voice")?.scrollIntoView({ block: "start" }), 350);
       } }),
       btn("SETTINGS", { icon: "settings", tone: "ghost", onClick: () => { location.hash = "#/settings?section=assistant"; } }),
+      btn("MEMORY", { icon: "database", tone: "ghost", onClick: openMemory }),
       btn("DETECT MODELS", { icon: "refresh", onClick: refreshModels }),
     ],
   });
@@ -208,14 +209,46 @@ export async function render(root) {
   const convState = h("div", { class: "col gap-6" });
   const convContainer = h("div", { class: "assistant-convbar" });
   let convItems = [];
-  const convFilter = input({ placeholder: "Filter conversations…", value: state.convFilter || "" });
+  const convFilter = input({ placeholder: "Filter conversations… (Enter searches messages)", value: state.convFilter || "" });
   convFilter.style.flex = "1 1 100%";
   convFilter.addEventListener("input", () => {
     state.convFilter = convFilter.value;
     renderConvSelect();
   });
+  const convSearch = h("div", { class: "conv-search-results" });
+  convFilter.addEventListener("keydown", async (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const q = convFilter.value.trim();
+    convSearch.replaceChildren();
+    if (!q) return;
+    try {
+      const res = await api.get(`/api/assistant/search?q=${encodeURIComponent(q)}`);
+      if (res?.locked || res?.unconfigured) { toast(res.error || "Unlock the vault to search history", "warn"); return; }
+      const items = res?.items || [];
+      if (!items.length) { convSearch.appendChild(h("div", { class: "small muted", text: "No messages matched." })); return; }
+      for (const hit of items) {
+        const row = h("button", { type: "button", class: "conv-hit" });
+        row.appendChild(h("div", { class: "conv-hit-title", text: `${hit.title || "Chat"} · ${hit.role}` }));
+        row.appendChild(h("div", { class: "conv-hit-snip", text: hit.snippet || "" }));
+        row.addEventListener("click", async () => {
+          convSearch.replaceChildren();
+          await loadConversation(hit.conversation_id);
+          const sel = convContainer.querySelector("select");
+          if (sel) sel.value = String(hit.conversation_id);
+          const node = transcript.querySelector(`[data-msg-id="${hit.id}"]`);
+          if (node) {
+            node.scrollIntoView({ block: "center" });
+            node.classList.add("msg-flash");
+            setTimeout(() => node.classList.remove("msg-flash"), 1600);
+          }
+        });
+        convSearch.appendChild(row);
+      }
+    } catch (err) { toast(err.message || "Search failed", "error"); }
+  });
   const exportChatBtn = btn("EXPORT", { size: "sm", tone: "ghost", icon: "download", onClick: () => exportChat() });
-  convContainer.append(convState, convFilter, newConvBtn, renameConvBtn, saveChatBtn, exportChatBtn, delConvBtn);
+  convContainer.append(convState, convFilter, convSearch, newConvBtn, renameConvBtn, saveChatBtn, exportChatBtn, delConvBtn);
   function renderConvSelect() {
     const query = String(state.convFilter || "").trim().toLowerCase();
     const items = query
@@ -305,7 +338,7 @@ export async function render(root) {
     h("div", { class: "small", style: { whiteSpace: "pre-wrap" }, text: "Ask for field planning help, SITREP drafting, checklists, triage prompts, comms/logistics planning, map/intel interpretation, or gear/water/food/power reasoning. Attach/paste/drop images for vision models; image-capable models can generate pictures, which are saved locally and can be downloaded. MIC handles voice input and READ/READ ALOUD uses a browser voice or the local system voice. I can include a cached app-context snapshot if enabled. I won’t invent live readings." })
   );
   transcript.appendChild(intro);
-  for (const m of (state.messages || [])) addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false, sources: m.sources || [] });
+  (state.messages || []).forEach((m, i) => addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false, sources: m.sources || [], plan: !!m.plan, index: i, dbId: m.dbId }));
   if (state.sending) {
     const note = h("div", { class: "callout small amber" }, h("div", { class: "small", style: { whiteSpace: "pre-wrap" }, text: "Delamain is responding… switching tabs won't cancel it; the reply will appear here when it finishes." }));
     transcript.appendChild(note);
@@ -319,7 +352,7 @@ export async function render(root) {
     const prevTop = transcript.scrollTop;
     const wasFollowing = followBottom;
     transcript.replaceChildren(intro);
-    for (const m of (state.messages || [])) addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false, sources: m.sources || [] });
+    (state.messages || []).forEach((m, i) => addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false, sources: m.sources || [], plan: !!m.plan, index: i, dbId: m.dbId }));
     if (state.sending) {
       const note = h("div", { class: "callout small amber" }, h("div", { class: "small", style: { whiteSpace: "pre-wrap" }, text: "Delamain is responding… switching tabs won't cancel it; the reply will appear here when it finishes." }));
       transcript.appendChild(note);
@@ -434,7 +467,37 @@ export async function render(root) {
   }
 
   const ctxToggle = toggle("Include cached app context (status/intel/dashboard/settings)", !!state.includeContext, (v) => { state.includeContext = v; });
+  const editBar = h("div", { class: "callout small amber", style: { display: "none" } });
   const thinkToggle = toggle("Enable thinking/reasoning (slower on CPU)", !!state.think, (v) => { state.think = v; }, { title: "Per-request override. Slower on CPU-only systems; disable if responses stall." });
+  const planToggle = toggle("Plan first (propose steps, no actions until approved)", !!state.planFirst, (v) => { state.planFirst = v; }, { title: "The next reply is a plan only. Tools are disabled until you approve it." });
+  const ctxMeter = h("div", { class: "ctx-meter", title: "Estimated prompt size against the model context window" },
+    h("div", { class: "ctx-bar" }, h("span")),
+    h("span", { class: "ctx-label", text: "CTX ~0 / 4096" }));
+  function updateContextMeter() {
+    const numCtx = Math.max(512, Number(store.settings?.assistant_num_ctx) || 4096);
+    const chars = (state.messages || []).reduce((n, m) => n + String(m.content || "").length + 16, 0)
+      + String(promptInput.value || "").length;
+    const tokens = Math.round(chars / 2.6);
+    const pct = Math.min(100, (tokens / numCtx) * 100);
+    const fill = ctxMeter.querySelector(".ctx-bar span");
+    if (fill) fill.style.width = `${pct}%`;
+    ctxMeter.classList.toggle("warn", pct >= 80);
+    ctxMeter.classList.toggle("hot", pct >= 100);
+    const label = ctxMeter.querySelector(".ctx-label");
+    if (label) label.textContent = `CTX ~${tokens} / ${numCtx}`;
+  }
+  const draftKey = () => `darksec.assistant.draft.${state.conversationId || "new"}`;
+  let draftTimer = null;
+  const saveDraft = () => prefSet(draftKey(), promptInput.value || "");
+  const restoreDraft = () => {
+    if (state.editingIndex != null) return;
+    promptInput.value = prefGet(draftKey(), "");
+  };
+  promptInput.addEventListener("input", () => {
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(saveDraft, 250);
+    updateContextMeter();
+  });
   const sendBtn = btn("SEND", { icon: "arrow-right", tone: "primary", onClick: send });
   const cancelBtn = btn("CANCEL", { icon: "close", tone: "danger", onClick: cancelSend });
   cancelBtn.style.display = "none";
@@ -502,6 +565,7 @@ export async function render(root) {
     imageOptionsDetails.style.display = image ? "" : "none";
     if (thinkToggle) thinkToggle.style.display = image ? "none" : "";
     if (ctxToggle) ctxToggle.style.display = image ? "none" : "";
+    if (planToggle) planToggle.style.display = image ? "none" : "";
   }
 
   // Voice
@@ -717,6 +781,7 @@ export async function render(root) {
     const bits = [];
     if (data.model) bits.push(`model ${data.model}`);
     if (data.ocr_used) bits.push("image text via local OCR");
+    if (data.history_trimmed?.dropped) bits.push(`history trimmed: ${data.history_trimmed.dropped} msg`);
     if (data.prompt_eval_count != null) bits.push(`prompt ${data.prompt_eval_count} tok`);
     if (data.eval_count != null) bits.push(`${data.eval_count} tok out`);
     if (data.eval_count && data.eval_duration) {
@@ -759,17 +824,23 @@ export async function render(root) {
     const record = opts.record !== false;
     const ts = meta || nowTs();
     if (record && (role === "user" || role === "assistant")) {
-      state.messages.push({ role, content: String(content || ""), meta: ts, images: Array.isArray(images) ? images : [], sources: Array.isArray(opts.sources) ? opts.sources : [] });
+      state.messages.push({ role, content: String(content || ""), meta: ts, images: Array.isArray(images) ? images : [], sources: Array.isArray(opts.sources) ? opts.sources : [], plan: !!opts.plan, dbId: opts.dbId ?? null });
       if (state.messages.length > 200) state.messages = state.messages.slice(-160);
     }
     const isUser = role === "user";
     const box = h("div", { class: "callout " + (isUser ? "cyan" : ""), style: { borderLeft: isUser ? "3px solid rgba(72,215,255,.45)" : "3px solid rgba(93,255,154,.35)" } });
+    if (opts.dbId != null) box.dataset.msgId = String(opts.dbId);
     box.appendChild(h("div", { class: "row between gap-8 mb-6" },
       h("span", { class: "side-label", text: isUser ? "OPERATOR" : "DELAMAIN" }),
       h("span", { class: "tiny muted", text: ts })
     ));
     if (isUser) {
       box.appendChild(h("div", { class: "small", style: { whiteSpace: "pre-wrap" }, text: content }));
+      if (opts.index != null) {
+        box.appendChild(h("div", { class: "row wrap gap-6 mt-6" },
+          btn("EDIT", { size: "sm", tone: "ghost", icon: "edit", onClick: () => startEdit(opts.index) }),
+          btn("BRANCH", { size: "sm", tone: "ghost", icon: "route", onClick: () => branchFrom(opts.index) })));
+      }
     } else {
       const body = h("div", { class: "small", style: { whiteSpace: "pre-wrap" } });
       try {
@@ -783,6 +854,7 @@ export async function render(root) {
       enhanceCodeBlocks(body);
       const sourcesNode = renderSources(opts.sources);
       if (sourcesNode) box.appendChild(sourcesNode);
+      if (opts.plan) box.appendChild(planActions(String(content || "")));
       box.appendChild(body);
       const saveBtn = btn("SAVE TO VAULT", { size: "sm", tone: "ghost", icon: "lock", onClick: async () => {
         try {
@@ -800,7 +872,8 @@ export async function render(root) {
           toast("Could not copy the reply", "warn");
         }
       } });
-      box.appendChild(h("div", { class: "row wrap gap-6 mt-6" }, readBtn, copyBtn, saveBtn));
+      box.appendChild(h("div", { class: "row wrap gap-6 mt-6" }, readBtn, copyBtn, saveBtn,
+        opts.index != null ? btn("BRANCH", { size: "sm", tone: "ghost", icon: "route", onClick: () => branchFrom(opts.index) }) : null));
     }
     const imgs = renderImages(images);
     if (imgs) box.appendChild(imgs);
@@ -885,6 +958,9 @@ export async function render(root) {
     // conversation or leave the composer in the sending state.
     followBottom = true;
     state.epoch += 1;
+    state.editingIndex = null;
+    try { renderEditBar(); } catch {}
+    try { clearTimeout(draftTimer); saveDraft(); } catch {}
     try { state.abortController?.abort(); } catch {}
     state.abortController = null;
     setSending(false);
@@ -903,9 +979,14 @@ export async function render(root) {
         return;
       }
       const items = res?.items || [];
-      state.messages = items.map(m => ({ role: m.role, content: m.content || "", meta: m.created_at || nowTs(), images: Array.isArray(m.images) ? m.images : [], sources: parseStoredMeta(m.meta).sources }));
+      state.messages = items.map(m => {
+        const sm = parseStoredMeta(m.meta);
+        return { role: m.role, content: m.content || "", meta: m.created_at || nowTs(), images: Array.isArray(m.images) ? m.images : [], sources: sm.sources, plan: sm.plan, dbId: m.id };
+      });
       transcript.replaceChildren(intro);
-      for (const m of state.messages) addMsg(m.role, m.content, m.meta, m.images, { record: false, sources: m.sources || [] });
+      state.messages.forEach((m, i) => addMsg(m.role, m.content, m.meta, m.images, { record: false, sources: m.sources || [], plan: !!m.plan, index: i, dbId: m.dbId }));
+      restoreDraft();
+      updateContextMeter();
     } catch (e) { toast(e.message, "error"); }
   }
 
@@ -945,9 +1026,10 @@ export async function render(root) {
     body: h("div", { class: "assistant-chat-body" },
       transcript,
       h("div", { class: "assistant-composer" },
+        editBar,
         field("PROMPT", promptInput),
         previewRow,
-        h("div", { class: "row wrap gap-12 mt-6" }, ctxToggle, thinkToggle, imageToggle, autoReadToggle),
+        h("div", { class: "row wrap gap-12 mt-6" }, ctxToggle, thinkToggle, planToggle, imageToggle, autoReadToggle, ctxMeter),
         imageOptionsDetails,
         h("div", { class: "row wrap gap-8 mt-6", style: { justifyContent: "flex-end" } },
           attachBtn, cameraBtn, micBtn, speakBtn, regenerateBtn, clearBtn, cancelBtn, sendBtn)
@@ -1009,6 +1091,8 @@ export async function render(root) {
       await rebuildConvPicker();
       const sel = convContainer.querySelector("select");
       if (sel) sel.value = String(c.id);
+      restoreDraft();
+      updateContextMeter();
       try { promptInput.focus(); } catch {}
       toast("New conversation created", "ok");
     } catch (e) { toast(e.message, "error"); }
@@ -1092,13 +1176,171 @@ export async function render(root) {
     }
     state.messages = msgs.slice(0, userIndex);
     transcript.replaceChildren(intro);
-    for (const m of state.messages) {
-      addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false, sources: m.sources || [] });
-    }
+    state.messages.forEach((m, i) => addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false, sources: m.sources || [], plan: !!m.plan, index: i, dbId: m.dbId }));
     promptInput.value = String(userMsg.content || "");
     state.pendingImages = [];
     renderPreviews();
     await send();
+  }
+
+  function renderEditBar() {
+    if (state.editingIndex == null) { editBar.style.display = "none"; editBar.replaceChildren(); return; }
+    editBar.style.display = "";
+    editBar.replaceChildren(
+      h("span", { text: `Editing message ${state.editingIndex + 1} of ${state.messages.length}. Sending replaces it and everything after.` }),
+      btn("CANCEL EDIT", { size: "sm", tone: "ghost", onClick: cancelEdit }));
+  }
+
+  async function syncMessageIds() {
+    if (!state.conversationId) return false;
+    const res = await api.get(`/api/assistant/conversations/${state.conversationId}/messages`);
+    const items = res?.items || [];
+    if (items.length !== state.messages.length) return false;
+    state.messages.forEach((m, i) => { if (items[i]) m.dbId = items[i].id; });
+    return true;
+  }
+
+  async function startEdit(index) {
+    const m = state.messages[index];
+    if (!m || m.role !== "user") return;
+    if (state.sending) { toast("Wait for the current reply first", "warn"); return; }
+    if (m.dbId == null) {
+      try {
+        if (!(await syncMessageIds())) {
+          toast("Conversation changed on disk. Reload it and try again.", "warn");
+          return;
+        }
+      } catch (e) { toast(e.message || "Could not verify the saved conversation", "error"); return; }
+    }
+    state.editingIndex = index;
+    promptInput.value = m.content || "";
+    state.pendingImages = Array.isArray(m.images) ? m.images.slice() : [];
+    renderPreviews();
+    renderEditBar();
+    try { promptInput.focus(); } catch {}
+  }
+
+  function cancelEdit() {
+    state.editingIndex = null;
+    promptInput.value = "";
+    state.pendingImages = [];
+    renderPreviews();
+    renderEditBar();
+  }
+
+  async function branchFrom(index) {
+    const m = state.messages[index];
+    if (!m) return;
+    if (!state.conversationId) { toast("Branches need a saved conversation", "warn"); return; }
+    if (m.dbId == null) {
+      try {
+        if (!(await syncMessageIds())) {
+          toast("Conversation changed on disk. Reload it and try again.", "warn");
+          return;
+        }
+      } catch (e) { toast(e.message || "Could not verify the saved conversation", "error"); return; }
+    }
+    try {
+      const out = await api.post(`/api/assistant/conversations/${state.conversationId}/branch`,
+        m.dbId ? { message_id: m.dbId } : { keep: index + 1 });
+      if (out?.ok === false) { toast(out.error || "Could not branch", "warn"); return; }
+      state.convFilter = "";
+      convFilter.value = "";
+      await rebuildConvPicker();
+      await loadConversation(out.id);
+      const sel = convContainer.querySelector("select");
+      if (sel) sel.value = String(out.id);
+      toast(`Branched to “${out.title}”`, "ok");
+    } catch (e) { toast(e.message || "Could not branch", "error"); }
+  }
+
+  function planActions(planText) {
+    return h("div", { class: "row wrap gap-6 mt-8" },
+      btn("APPROVE PLAN", { size: "sm", tone: "primary", icon: "check", onClick: () => approvePlan(planText) }),
+      btn("REVISE", { size: "sm", tone: "ghost", icon: "edit", onClick: () => revisePlan(planText) }));
+  }
+
+  function approvePlan(planText) {
+    const area = textarea({ value: planText, rows: 12 });
+    const body = h("div", { class: "col" },
+      h("div", { class: "callout small", text: "Nothing has run yet. Edit the plan if needed, then approve. Execution starts a new turn with tools enabled; each write still asks for its own confirmation." }),
+      field("PLAN", area));
+    const m = modal({
+      title: "Approve plan", sub: "Review before execution", wide: true, body,
+      actions: [
+        btn("CANCEL", { tone: "ghost", onClick: () => m.close() }),
+        btn("APPROVE & EXECUTE", { tone: "primary", icon: "play", onClick: () => {
+          const text = area.value.trim();
+          if (!text) { toast("The plan is empty", "warn"); return; }
+          m.close();
+          state.planFirst = false;
+          const planInput = planToggle?.querySelector("input");
+          if (planInput) { planInput.checked = false; planInput.setAttribute("aria-checked", "false"); }
+          promptInput.value = "Execute this approved plan exactly, step by step, and report the result of each step:\n\n" + text;
+          send();
+        } }),
+      ],
+    });
+  }
+
+  function revisePlan(planText) {
+    state.planFirst = true;
+    promptInput.value = "Revise this plan (do not execute yet):\n\n" + planText;
+    promptInput.focus();
+    toast("Plan loaded into the composer for revision", "warn");
+  }
+
+  async function openMemory() {
+    let rows = [];
+    try {
+      const res = await api.get("/api/records/assistant_memory?limit=200");
+      rows = Array.isArray(res?.items) ? res.items : [];
+    } catch (e) { toast(e.message || "Could not load memory", "error"); return; }
+    const list = h("div", { class: "col gap-6" });
+    const renderRows = () => {
+      list.replaceChildren();
+      if (!rows.length) list.appendChild(h("div", { class: "small muted", text: "No standing facts yet." }));
+      for (const row of rows) {
+        const text = input({ value: row.text || "", maxlength: "500" });
+        const save = btn("SAVE", { size: "sm", tone: "ghost", icon: "save", onClick: async () => {
+          if (!text.value.trim()) { toast("A fact cannot be empty", "warn"); return; }
+          try {
+            await api.patch(`/api/records/assistant_memory/${row.id}`, { text: text.value.trim() });
+            row.text = text.value.trim();
+            toast("Fact updated", "ok");
+          } catch (e) { toast(e.message || "Could not update", "error"); }
+        } });
+        const del = btn("DEL", { size: "sm", tone: "danger", icon: "trash", onClick: async () => {
+          try {
+            await api.del(`/api/records/assistant_memory/${row.id}`);
+            rows = rows.filter(r => r.id !== row.id);
+            renderRows();
+            toast("Fact removed", "ok");
+          } catch (e) { toast(e.message || "Could not remove", "error"); }
+        } });
+        list.appendChild(h("div", { class: "row gap-6" }, text, h("div", { class: "row" }, save, del)));
+      }
+    };
+    renderRows();
+    const addInput = input({ placeholder: "New standing fact (callsign, team roles, allergies, base)…", maxlength: "500" });
+    const add = async () => {
+      const text = addInput.value.trim();
+      if (!text) { toast("Enter a fact first", "warn"); return; }
+      try {
+        const out = await api.post("/api/records/assistant_memory", { text, source: "operator" });
+        rows.unshift(out?.item || { id: out?.id, text, source: "operator" });
+        addInput.value = "";
+        renderRows();
+        toast("Fact added", "ok");
+      } catch (e) { toast(e.message || "Could not add", "error"); }
+    };
+    addInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } });
+    const body = h("div", { class: "col" },
+      h("div", { class: "callout small", text: "Standing facts are sent to Delamain at the start of every turn. They live in plaintext in the local database, so treat them like any other record. Delamain can propose one with remember_fact, but it is saved only after you confirm." }),
+      list,
+      h("div", { class: "row gap-6 mt-6" }, addInput,
+        btn("ADD", { size: "sm", tone: "primary", icon: "plus", onClick: add })));
+    modal({ title: "Delamain memory", sub: "Standing facts · explicit review", wide: true, body });
   }
 
   async function send() {
@@ -1113,6 +1355,21 @@ export async function render(root) {
       try { await loadCapabilities(model); } catch {}
     }
     const imageMode = !!state.imageMode && canImage();
+    if (state.editingIndex != null) {
+      const target = state.messages[state.editingIndex];
+      if (state.conversationId && target) {
+        try {
+          const out = await api.post(`/api/assistant/conversations/${state.conversationId}/rewind`,
+            target.dbId ? { message_id: target.dbId } : { keep: state.editingIndex });
+          if (out?.ok === false) { toast(out.error || "Could not rewind the saved conversation", "warn"); return; }
+        } catch (err) { toast(err.message || "Could not rewind the saved conversation", "error"); return; }
+      }
+      state.messages = state.messages.slice(0, state.editingIndex);
+      transcript.replaceChildren(intro);
+      state.messages.forEach((m, i) => addMsg(m.role, m.content, m.meta || "", m.images || [], { record: false, sources: m.sources || [], plan: !!m.plan, index: i, dbId: m.dbId }));
+      state.editingIndex = null;
+      renderEditBar();
+    }
     // Ensure a conversation exists. If encrypted history is locked or the
     // vault is unconfigured, continue without persistence instead of blocking
     // the operator's question.
@@ -1156,7 +1413,9 @@ export async function render(root) {
     try {
       const firstTurn = (state.messages || []).length === 0;
       const priorHistory = (state.messages || []).slice(-12).map(m => ({ role: m.role, content: m.content }));
-      addMsg("user", text || "(image)", nowTs(), state.pendingImages.slice(), { record: true });
+      addMsg("user", text || "(image)", nowTs(), state.pendingImages.slice(), { record: true, index: state.messages.length });
+      prefSet(draftKey(), "");
+      updateContextMeter();
       if (firstTurn && state.conversationId) {
         const existing = convItems.find(c => String(c.id) === String(state.conversationId));
         const currentTitle = String(existing?.title || "");
@@ -1191,6 +1450,7 @@ export async function render(root) {
         model,
         think: imageMode ? false : !!state.think,
         mode: imageMode ? "image" : "chat",
+        plan_first: imageMode ? false : !!state.planFirst,
         conversation_id: state.conversationId,
         images: sentImages,
       };
@@ -1223,7 +1483,7 @@ export async function render(root) {
           transcript.appendChild(ui.box); pinBottom(true);
           const reader = resp.body.getReader();
           const decoder = new TextDecoder();
-          let buf = "", content = "", thinking = "", hadError = null, doneData = null, toolEvents = [], sources = [];
+          let buf = "", content = "", thinking = "", hadError = null, doneData = null, toolEvents = [], sources = [], plan = false;
           let generatedImages = [], imageProgress = null;
           while (true) {
             const { value, done } = await reader.read();
@@ -1299,6 +1559,7 @@ export async function render(root) {
                 doneData = evt; content = evt.content || content; thinking = evt.thinking || thinking;
                 if (Array.isArray(evt.tools) && evt.tools.length) toolEvents = evt.tools;
                 if (Array.isArray(evt.sources)) sources = evt.sources;
+                if (evt.plan) plan = true;
                 for (const path of (evt.images || [])) {
                   if (path && !generatedImages.includes(path)) generatedImages.push(path);
                 }
@@ -1319,8 +1580,11 @@ export async function render(root) {
           const imageNode = renderImages(generatedImages);
           if (imageNode) ui.box.appendChild(imageNode);
           ui.meta.textContent = `${nowTs()}${truncNote}`;
-          state.messages.push({ role: "assistant", content: finalContent, meta: ui.meta.textContent, images: generatedImages.slice(), sources: sources.slice() });
+          state.messages.push({ role: "assistant", content: finalContent, meta: ui.meta.textContent, images: generatedImages.slice(), sources: sources.slice(), plan });
           if (state.messages.length > 200) state.messages = state.messages.slice(-160);
+          ui.box.appendChild(h("div", { class: "row wrap gap-6 mt-6" },
+            btn("BRANCH", { size: "sm", tone: "ghost", icon: "route", onClick: () => branchFrom(state.messages.length - 1) })));
+          updateContextMeter();
           if (state.autoRead && !generatedImages.length) speakAnyText(finalContent);
           if (thinking && String(thinking).trim()) {
             const details = h("details", { class: "small", style: { marginTop: "8px" } },
@@ -1335,6 +1599,7 @@ export async function render(root) {
           if (statsNode) ui.box.appendChild(statsNode);
           const sourcesNode = renderSources(sources);
           if (sourcesNode) ui.box.appendChild(sourcesNode);
+          if (plan) ui.box.appendChild(planActions(finalContent));
           if (needsVaultUnlock(toolEvents)) {
             recoverVaultSave(toolEvents);
           }
@@ -1364,7 +1629,7 @@ export async function render(root) {
         const truncNote = (res?.truncated || res?.done_reason === "length") ? " · truncated (increase Context or Max reply tokens)" : "";
         try { pending?.remove(); } catch {}
         pending = null;
-        addMsg("assistant", content, `${nowTs()}${truncNote}`, resImages, { record: true, sources: res?.sources || [] });
+        addMsg("assistant", content, `${nowTs()}${truncNote}`, resImages, { record: true, sources: res?.sources || [], plan: !!res?.plan });
         if (state.autoRead && !resImages.length) speakAnyText(content);
         if (res?.thinking && String(res.thinking).trim()) {
           const details = h("details", { class: "small", style: { marginTop: "8px" } },
@@ -1417,6 +1682,7 @@ export async function render(root) {
 
   // Restore sending UI state if a request is still in flight.
   if (state.sending) { try { setSending(true); } catch {} }
+  try { restoreDraft(); updateContextMeter(); } catch {}
   setTimeout(() => { try { promptInput.focus(); } catch {} }, 80);
 
   return () => {

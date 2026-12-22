@@ -402,3 +402,59 @@ def test_ocr_images_skips_unreadable(monkeypatch):
                         lambda path, max_chars=2000: "" if "bad" in path else "TEXT")
     assert assistant.ocr_images(["/tmp/good.png", "/tmp/bad.png"]) == "[image 1]\nTEXT"
     assert assistant.ocr_images([]) == ""
+
+
+def test_assistant_rewind_keep_and_branch(client):
+    from darksec import server
+    from darksec.db import Database
+
+    if client.get("/api/settings").json().get("assistant_history_encrypted"):
+        import pytest
+        pytest.skip("this test uses plaintext history")
+    conv = client.post("/api/assistant/conversations", json={"title": "branch source"}).json()
+    cid = conv["id"]
+    db = Database()
+    ids = []
+    try:
+        for role, text in (("user", "one"), ("assistant", "two"),
+                           ("user", "three"), ("assistant", "four")):
+            ids.append(server.history_add_message(db, None, cid, role, text, "[]", "test"))
+    finally:
+        db.close()
+    try:
+        out = client.post(f"/api/assistant/conversations/{cid}/branch",
+                          json={"message_id": ids[1]}).json()
+        assert out["ok"] and out["messages"] == 2
+        items = client.get(f"/api/assistant/conversations/{out['id']}/messages").json()["items"]
+        assert [i["content"] for i in items] == ["one", "two"]
+
+        trimmed = client.post(f"/api/assistant/conversations/{cid}/rewind",
+                              json={"keep": 2}).json()
+        assert trimmed["removed"] == 2 and trimmed["kept"] == 2
+        left = client.get(f"/api/assistant/conversations/{cid}/messages").json()["items"]
+        assert [i["content"] for i in left] == ["one", "two"]
+    finally:
+        client.delete(f"/api/assistant/conversations/{cid}")
+        if out.get("id"):
+            client.delete(f"/api/assistant/conversations/{out['id']}")
+
+
+def test_assistant_message_search(client):
+    from darksec import server
+    from darksec.db import Database
+
+    conv = client.post("/api/assistant/conversations", json={"title": "searchable"}).json()
+    cid = conv["id"]
+    db = Database()
+    try:
+        server.history_add_message(db, None, cid, "user",
+                                   "the bluewater cache is under the bridge", "[]", "test")
+    finally:
+        db.close()
+    try:
+        res = client.get("/api/assistant/search", params={"q": "bluewater"}).json()
+        assert any(i["conversation_id"] == cid and "bluewater" in i["snippet"]
+                   for i in res["items"])
+        assert client.get("/api/assistant/search", params={"q": "zzzznomatch"}).json()["items"] == []
+    finally:
+        client.delete(f"/api/assistant/conversations/{cid}")

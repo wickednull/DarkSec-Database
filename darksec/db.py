@@ -397,6 +397,13 @@ CREATE TABLE IF NOT EXISTS assistant_messages (
     created_at TEXT NOT NULL,
     FOREIGN KEY (conversation_id) REFERENCES assistant_conversations(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS assistant_memory (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    source TEXT DEFAULT 'operator',
+    created TEXT NOT NULL
+);
 """
 
 

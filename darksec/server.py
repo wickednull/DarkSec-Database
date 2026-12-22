@@ -239,6 +239,10 @@ RECORD_TABLES: dict[str, dict] = {
         "order": "CASE status WHEN 'ACTIVE' THEN 0 WHEN 'PLANNED' THEN 1 ELSE 2 END, departure_at DESC",
         "stamp": "created", "search": ["name", "route", "emergency_contact", "notes"],
     },
+    "assistant_memory": {
+        "fields": ["text", "source", "created"], "required": ["text"],
+        "order": "id DESC", "stamp": "created", "search": ["text", "source"],
+    },
 }
 
 BOOL_FIELDS = {"done", "resolved", "checked"}
@@ -895,10 +899,16 @@ def history_meta(result: dict | None) -> str:
     result = result or {}
     done_reason = str(result.get("done_reason") or "")
     sources = result.get("sources") or []
-    if not sources:
+    plan = bool(result.get("plan"))
+    if not sources and not plan:
         return done_reason
     try:
-        return json.dumps({"done_reason": done_reason, "sources": sources})
+        data: dict = {"done_reason": done_reason}
+        if sources:
+            data["sources"] = sources
+        if plan:
+            data["plan"] = True
+        return json.dumps(data)
     except Exception:
         return done_reason
 
@@ -2654,6 +2664,8 @@ def _confirm_preview(d: Database, name: str, args: dict) -> tuple[str, str]:
         if name == "save_sitrep":
             return ("Save SITREP to mission log",
                     "Snapshot generated now from local data; entry is tagged SITREP and undo is available.")
+        if name == "remember_fact":
+            return ("Remember standing fact", str(args.get("text") or "")[:300])
         if name == "write_system_file":
             raw = str(args.get("path") or "")
             try:
@@ -3756,6 +3768,19 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 if name == "search_vault_notes":
                     return ai_vault_notes_search(d, v, args.get("query") or "",
                                                  args.get("limit") or 10)
+                if name == "remember_fact":
+                    text = str(args.get("text") or "").strip()[:500]
+                    if not text:
+                        return {"ok": False, "error": "text is required"}
+                    total = d.one("SELECT count(*) c FROM assistant_memory")["c"]
+                    if int(total or 0) >= 200:
+                        return {"ok": False,
+                                "error": "Memory is full (200 facts). Remove some in Delamain → MEMORY."}
+                    new_id = d.insert("assistant_memory",
+                                      {"text": text, "source": "delamain", "created": utcnow()})
+                    d.audit("ASSISTANT_MEMORY", f"id={new_id}")
+                    return {"ok": True, "id": new_id, "text": text,
+                            "note": "Saved as a standing fact. It is read at the start of every Delamain turn."}
                 if name == "save_sitrep":
                     return ai_sitrep_save(d, v, args.get("note") or "")
                 if name == "get_library_document":
@@ -4087,6 +4112,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         images = payload.get("images") if isinstance(payload.get("images"), list) else []
         image_paths = [p for p in (assistant.save_image(x) for x in images) if p]
         mode = str(payload.get("mode") or "chat").strip().lower()
+        plan_first = bool(payload.get("plan_first"))
         image_options = payload.get("image_options") if isinstance(payload.get("image_options"), dict) else {}
         # Do not audit full prompt/content by default (may contain sensitive notes).
         d.audit("ASSISTANT_CHAT", json.dumps({"model": model or d.get_setting("ollama_model", ""), "prompt_chars": len(prompt), "has_context": bool(context), "think": think, "images": len(image_paths), "mode": mode}), request.client.host if request.client else "")
@@ -4098,7 +4124,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 raise HTTPException(status_code=400,
                                     detail=f"Selected model does not advertise image generation (capabilities: {names}).")
         direct = None
-        if mode != "image" and assistant.referential_save_intent(prompt):
+        if mode != "image" and not plan_first and assistant.referential_save_intent(prompt):
             save_text = assistant.last_reference_text(history, prompt)
             if save_text:
                 if v.configured() and not v.unlocked():
@@ -4115,7 +4141,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 direct = {"ok": True, "model": "vault", "content": content,
                           "thinking": "", "thinking_present": False, "tools": tools,
                           "created_at": utcnow()}
-        if mode != "image" and direct is None and assistant.vault_direct_read_intent(prompt):
+        if mode != "image" and direct is None and not plan_first and assistant.vault_direct_read_intent(prompt):
             if v.configured() and not v.unlocked():
                 raise HTTPException(status_code=403, detail="Vault is locked. Unlock it to read encrypted notes.")
             try:
@@ -4130,7 +4156,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 result = await run_in_threadpool(assistant.image_generate, d, prompt, model,
                                                  image_options, image_paths)
             else:
-                result = direct or await run_in_threadpool(assistant.chat, d, prompt, history, context, model, think, image_paths, assistant_tool_executor(d, v, prompt))
+                result = direct or await run_in_threadpool(assistant.chat, d, prompt, history, context, model, think, image_paths, assistant_tool_executor(d, v, prompt), plan_first=plan_first)
             # Persist to conversation history when requested.
             if conversation_id is not None:
                 try:
@@ -4184,6 +4210,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         images = payload.get("images") if isinstance(payload.get("images"), list) else []
         image_paths = [p for p in (assistant.save_image(x) for x in images) if p]
         mode = str(payload.get("mode") or "chat").strip().lower()
+        plan_first = bool(payload.get("plan_first"))
         image_options = payload.get("image_options") if isinstance(payload.get("image_options"), dict) else {}
         use_model = model or d.get_setting("ollama_model", "")
         if mode == "image":
@@ -4204,15 +4231,16 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                     iterator = assistant.image_stream(d, prompt, model, image_options, image_paths)
                 else:
                     save_fast = (vault_save_fast_events(d, v, prompt, history)
-                                 if assistant.referential_save_intent(prompt) else None)
+                                 if assistant.referential_save_intent(prompt) and not plan_first else None)
                     if save_fast is not None:
                         iterator = save_fast
-                    elif assistant.vault_direct_read_intent(prompt):
+                    elif assistant.vault_direct_read_intent(prompt) and not plan_first:
                         iterator = vault_fast_events(d, v, prompt)
                     else:
                         iterator = assistant.chat_stream(d, prompt, history, context, model, think, image_paths,
                                                          assistant_tool_executor(d, v, prompt),
-                                                         assistant_tool_preflight(d, v))
+                                                         assistant_tool_preflight(d, v),
+                                                         plan_first=plan_first)
                 for chunk in iterator:
                     if isinstance(chunk, dict) and chunk.get("type") == "image":
                         path = chunk.get("path")
@@ -4337,9 +4365,62 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             out.append(item)
         return {"items": out, "encrypted": history_encrypted(d)}
 
+    @app.get("/api/assistant/search")
+    def assistant_search(request: Request, q: str = "", limit: int = Query(30, ge=1, le=100)):
+        """Search saved chat messages, decrypting encrypted history when unlocked."""
+        d = db(request)
+        v = vault(request)
+        guard = history_guard(d, v)
+        if guard:
+            return {"items": [], **guard}
+        needle = str(q or "").strip()
+        if not needle:
+            return {"items": [], "query": ""}
+        low = needle.lower()
+        rows = d.query(
+            "SELECT m.id, m.conversation_id, m.role, m.content, m.encrypted, m.created_at, "
+            "c.title AS conv_title, c.encrypted AS conv_encrypted "
+            "FROM assistant_messages m JOIN assistant_conversations c ON c.id=m.conversation_id "
+            "ORDER BY m.id DESC LIMIT 2000")
+        items = []
+        for row in rows:
+            content = str(row["content"] or "")
+            title = str(row["conv_title"] or "")
+            if int(row["encrypted"] or 0):
+                try:
+                    content = v.decrypt(content)
+                except Exception:
+                    continue
+            if int(row["conv_encrypted"] or 0):
+                try:
+                    title = v.decrypt(title)
+                except Exception:
+                    title = ""
+            pos = content.lower().find(low)
+            if pos < 0 and low not in title.lower():
+                continue
+            start = max(0, pos - 60) if pos >= 0 else 0
+            end = min(len(content), (pos if pos >= 0 else 0) + len(needle) + 140)
+            items.append({
+                "id": row["id"], "conversation_id": row["conversation_id"],
+                "role": row["role"], "title": title,
+                "snippet": content[start:end].replace("\n", " ").strip(),
+                "created_at": row["created_at"],
+            })
+            if len(items) >= limit:
+                break
+        return {"items": items, "query": needle}
+
     @app.post("/api/assistant/conversations/{conv_id}/rewind")
-    def assistant_conversation_rewind(request: Request, conv_id: int):
-        """Remove the last assistant reply and its prompt so it can be re-run."""
+    def assistant_conversation_rewind(request: Request, conv_id: int,
+                                      payload: dict | None = Body(default=None)):
+        """Remove saved turns so they can be re-run.
+
+        No body removes the last assistant reply and its prompt (legacy
+        behavior). ``keep: N`` keeps the first N messages. ``message_id: N``
+        keeps everything before that message.
+        """
+        payload = payload or {}
         d = db(request)
         v = vault(request)
         guard = history_guard(d, v)
@@ -4347,24 +4428,124 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
             return guard
         if not d.one("SELECT id FROM assistant_conversations WHERE id=?", (conv_id,)):
             raise HTTPException(status_code=404, detail="Conversation not found")
-        last = d.one("SELECT id, role FROM assistant_messages "
-                     "WHERE conversation_id=? ORDER BY id DESC LIMIT 1", (conv_id,))
-        if not last or last["role"] != "assistant":
+        rows = [dict(r) for r in d.query(
+            "SELECT id, role FROM assistant_messages WHERE conversation_id=? ORDER BY id ASC",
+            (conv_id,))]
+        if not rows:
             raise HTTPException(status_code=400,
-                                detail="The last saved message is not an assistant reply")
-        ids = [last["id"]]
-        user = d.one("SELECT id FROM assistant_messages WHERE conversation_id=? "
-                     "AND role='user' AND id<? ORDER BY id DESC LIMIT 1",
-                     (conv_id, last["id"]))
-        if user:
-            ids.append(user["id"])
-        placeholders = ",".join("?" for _ in ids)
-        d.execute(f"DELETE FROM assistant_messages WHERE id IN ({placeholders})", ids)
+                                detail="The conversation has no saved messages")
+        user_id = None
+        message_id = payload.get("message_id")
+        keep = payload.get("keep")
+        if message_id is not None:
+            ids = [r["id"] for r in rows]
+            try:
+                target = int(message_id)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="message_id must be an integer")
+            if target not in ids:
+                raise HTTPException(status_code=404,
+                                    detail="That message is not in this conversation")
+            remove_ids = ids[ids.index(target):]
+        elif keep is not None:
+            try:
+                keep = int(keep)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="keep must be an integer")
+            if keep < 0 or keep >= len(rows):
+                raise HTTPException(status_code=400,
+                                    detail=f"keep must be between 0 and {len(rows) - 1}")
+            remove_ids = [r["id"] for r in rows[keep:]]
+        else:
+            last = rows[-1]
+            if last["role"] != "assistant":
+                raise HTTPException(status_code=400,
+                                    detail="The last saved message is not an assistant reply")
+            remove_ids = [last["id"]]
+            user = next((r for r in reversed(rows[:-1]) if r["role"] == "user"), None)
+            if user:
+                remove_ids.append(user["id"])
+                user_id = user["id"]
+        placeholders = ",".join("?" for _ in remove_ids)
+        d.execute(f"DELETE FROM assistant_messages WHERE id IN ({placeholders})", remove_ids)
         d.execute("UPDATE assistant_conversations SET updated_at=? WHERE id=?",
                   (utcnow(), conv_id))
-        d.audit("ASSISTANT_REWIND", f"conversation={conv_id} removed={len(ids)}")
-        return {"ok": True, "removed": len(ids),
-                "user_id": user["id"] if user else None}
+        d.audit("ASSISTANT_REWIND",
+                f"conversation={conv_id} removed={len(remove_ids)} kept={len(rows) - len(remove_ids)}")
+        return {"ok": True, "removed": len(remove_ids),
+                "kept": len(rows) - len(remove_ids), "user_id": user_id}
+
+    @app.post("/api/assistant/conversations/{conv_id}/branch")
+    def assistant_conversation_branch(request: Request, conv_id: int,
+                                      payload: dict = Body(...)):
+        """Copy a conversation up to a point into a new branch."""
+        d = db(request)
+        v = vault(request)
+        guard = history_guard(d, v)
+        if guard:
+            return guard
+        conv = d.one("SELECT id, title, encrypted FROM assistant_conversations WHERE id=?",
+                     (conv_id,))
+        if not conv:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        rows = [dict(r) for r in d.query(
+            "SELECT id, role, content, images, model, meta, encrypted, created_at "
+            "FROM assistant_messages WHERE conversation_id=? ORDER BY id ASC", (conv_id,))]
+        if not rows:
+            raise HTTPException(status_code=400,
+                                detail="The conversation has no saved messages")
+        message_id = payload.get("message_id")
+        keep = payload.get("keep")
+        if message_id is not None:
+            ids = [r["id"] for r in rows]
+            try:
+                target = int(message_id)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="message_id must be an integer")
+            if target not in ids:
+                raise HTTPException(status_code=404,
+                                    detail="That message is not in this conversation")
+            rows = rows[:ids.index(target) + 1]
+        elif keep is not None:
+            try:
+                keep = int(keep)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail="keep must be an integer")
+            if keep < 1 or keep > len(rows):
+                raise HTTPException(status_code=400,
+                                    detail=f"keep must be between 1 and {len(rows)}")
+            rows = rows[:keep]
+        else:
+            raise HTTPException(status_code=400, detail="message_id or keep is required")
+        title = str(conv["title"] or "Chat")
+        if int(conv["encrypted"] or 0):
+            try:
+                title = v.decrypt(title)
+            except Exception:
+                title = "Chat"
+        new_title = (title[:250].rstrip() + " (branch)")[:300]
+        new_id = d.insert("assistant_conversations",
+                          {"title": new_title, "created_at": utcnow(), "updated_at": utcnow()})
+        if history_encrypted(d):
+            d.update("assistant_conversations", new_id,
+                     {"title": v.encrypt(new_title), "encrypted": 1})
+        copied = 0
+        for row in rows:
+            content = str(row["content"] or "")
+            images = str(row["images"] or "[]")
+            meta = str(row["meta"] or "")
+            if int(row["encrypted"] or 0):
+                try:
+                    content = v.decrypt(content)
+                    images = v.decrypt(images)
+                    meta = _decrypt_meta(v, meta)
+                except Exception:
+                    continue
+            history_add_message(d, v, new_id, row["role"], content, images,
+                                row["model"] or "", meta)
+            copied += 1
+        d.audit("ASSISTANT_BRANCH", f"from={conv_id} to={new_id} messages={copied}")
+        return {"ok": True, "id": new_id, "title": new_title, "messages": copied}
 
     @app.delete("/api/assistant/conversations/{conv_id}")
     def assistant_conversation_delete(request: Request, conv_id: int):

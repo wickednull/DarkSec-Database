@@ -2254,3 +2254,29 @@ def test_map_cache_coverage_reports_cached_tile(client, tmp_path, monkeypatch):
     assert out["cached"] == 1
     assert out["pct"] == 100.0
     assert out["tiles"] == [[x, y]]
+
+
+def test_memory_records_api_and_purge(client):
+    from darksec import config
+    from darksec.db import Database
+
+    created = client.post("/api/records/assistant_memory",
+                          json={"text": "Spare batteries in the blue crate",
+                                "source": "operator"}).json()
+    assert created.get("id")
+    rows = client.get("/api/records/assistant_memory").json()["items"]
+    assert any(r["id"] == created["id"] for r in rows)
+
+    updated = client.patch(f"/api/records/assistant_memory/{created['id']}",
+                           json={"text": "Spare batteries in the red crate"})
+    assert updated.status_code == 200
+    db = Database(config.DB_PATH)
+    assert db.one("SELECT text FROM assistant_memory WHERE id=?",
+                  (created["id"],))["text"] == "Spare batteries in the red crate"
+    db.close()
+
+    r = client.post("/api/security/purge", json={"mode": "operator", "confirm": "PURGE"})
+    assert r.status_code == 200
+    db = Database(config.DB_PATH)
+    assert db.one("SELECT count(*) c FROM assistant_memory")["c"] == 0
+    db.close()

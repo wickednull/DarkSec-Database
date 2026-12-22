@@ -33,7 +33,7 @@ def test_tool_specs_shape():
         "convert_coordinates", "distance_bearing", "list_waypoints", "create_waypoint",
         "save_log_entry", "save_note",
         "get_weather", "get_defcon", "list_trips", "list_low_stock", "list_due_tasks",
-        "search_vault_notes",
+        "search_vault_notes", "remember_fact",
     }
     for spec in assistant.tool_specs():
         assert spec["type"] == "function"
@@ -899,3 +899,82 @@ def test_defcon_tool_trims_payload(monkeypatch):
     out = server.ai_defcon_status()
     assert out["ok"] and out["level"] == 4
     assert out["top_commands"][0]["name"] == "c1"
+
+
+# ---------------------------------------------------------------- plan mode
+def test_plan_first_turn_disables_tools(tmpdb, monkeypatch):
+    seen = {}
+
+    class Resp:
+        content = b"x"
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"message": {"content": "1. Check the generator\nAWAITING APPROVAL"},
+                    "done": True, "model": "test-model"}
+
+    def post(url, headers=None, data=None, timeout=None, stream=False):
+        seen["payload"] = json.loads(data)
+        return Resp()
+
+    monkeypatch.setattr(assistant.requests, "post", post)
+    prompt = "create a task to check the generator"
+    executor = lambda name, args: {}
+
+    out = assistant.chat(tmpdb, prompt, model="test-model", tool_executor=executor,
+                         plan_first=True)
+    assert out["plan"] is True
+    assert "tools" not in seen["payload"]
+    assert "PLAN MODE" in seen["payload"]["messages"][0]["content"]
+    assert "AWAITING APPROVAL" in seen["payload"]["messages"][0]["content"]
+
+    assistant.chat(tmpdb, prompt, model="test-model", tool_executor=executor,
+                   plan_first=False)
+    assert "tools" in seen["payload"]
+
+
+def test_history_meta_carries_plan_flag():
+    packed = server.history_meta({"done_reason": "stop", "plan": True})
+    assert json.loads(packed) == {"done_reason": "stop", "plan": True}
+    combined = server.history_meta({"done_reason": "stop", "plan": True,
+                                    "sources": [{"id": 2, "name": "B.pdf"}]})
+    assert json.loads(combined) == {"done_reason": "stop", "plan": True,
+                                    "sources": [{"id": 2, "name": "B.pdf"}]}
+
+
+# ---------------------------------------------------------------- memory
+def test_memory_tool_is_confirmable_and_selected(tmpdb):
+    cfg = assistant._settings(tmpdb)
+    names = {s["function"]["name"] for s in
+             assistant._tools_for_turn(cfg, "remember that team lead is Ana", lambda n, a: {})}
+    assert "remember_fact" in names
+    assert "remember_fact" in assistant.CONFIRMABLE_TOOLS
+
+    summary, detail = server._confirm_preview(tmpdb, "remember_fact", {"text": "Team lead is Ana"})
+    assert summary == "Remember standing fact" and "Ana" in detail
+
+
+def test_build_messages_injects_operator_memory(tmpdb):
+    tmpdb.insert("assistant_memory", {"text": "Base is the ridge cabin",
+                                      "source": "operator",
+                                      "created": "2026-01-01T00:00:00+00:00"})
+    msgs = assistant.build_messages(tmpdb, "where is base?")
+    assert "ridge cabin" in msgs[0]["content"]
+
+
+def test_build_messages_reports_trimmed_history(tmpdb):
+    history = [{"role": "user", "content": "x" * 900},
+               {"role": "assistant", "content": "y" * 900}] * 6
+    meta = {}
+    assistant.build_messages(tmpdb, "hello", history=history, max_chars=1500,
+                             max_messages=4, meta=meta)
+    trimmed = meta.get("history_trimmed") or {}
+    assert trimmed.get("dropped", 0) > 0
+    assert trimmed.get("kept") == 1
+
+    meta2 = {}
+    assistant.build_messages(tmpdb, "hello",
+                             history=[{"role": "user", "content": "hi"}], meta=meta2)
+    assert "history_trimmed" not in meta2

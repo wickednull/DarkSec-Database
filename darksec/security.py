@@ -163,6 +163,7 @@ class Vault:
             "waypoints", "tracks", "radio_log", "notes", "incidents", "inventory",
             "caches", "comms_plans", "opords", "trip_plans", "sdr_jobs", "sdr_recordings",
             "adsb_spotted", "checklist_state", "assistant_messages", "assistant_conversations",
+            "assistant_memory",
         ]
         for table in tables:
             self.db.execute(f"DELETE FROM {table}")

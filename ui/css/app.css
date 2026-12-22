@@ -2457,3 +2457,20 @@ a.src-item:hover { background: rgba(255, 255, 255, .03); }
 .src-name { display: block; font-size: 12px; color: var(--text); }
 .src-page { display: inline-block; margin-top: 2px; margin-right: 8px; font-size: 10px; color: var(--acc); border: 1px solid var(--line); padding: 0 5px; }
 .src-snip { display: block; margin-top: 3px; font-size: 11px; color: var(--muted); }
+
+/* Delamain context meter, message search and edit state */
+.ctx-meter { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; min-width: 150px; }
+.ctx-bar { width: 90px; height: 6px; border: 1px solid var(--line); background: var(--bg-2); overflow: hidden; }
+.ctx-bar span { display: block; height: 100%; width: 0; background: var(--acc); transition: width .2s ease; }
+.ctx-label { font-size: 10px; color: var(--muted); letter-spacing: .04em; }
+.ctx-meter.warn .ctx-bar span { background: var(--amber); }
+.ctx-meter.hot .ctx-bar span { background: var(--red); }
+.ctx-meter.hot .ctx-label { color: var(--red); }
+
+.conv-search-results { flex: 1 1 100%; display: grid; gap: 4px; max-height: 220px; overflow: auto; }
+.conv-hit { text-align: left; background: var(--panel); border: 1px solid var(--line); color: inherit; padding: 6px 8px; cursor: pointer; font: inherit; }
+.conv-hit:hover { border-color: var(--acc-dim); }
+.conv-hit-title { font-size: 11px; color: var(--acc); }
+.conv-hit-snip { font-size: 11px; color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.msg-flash { animation: msg-flash 1.6s ease; }
+@keyframes msg-flash { 0%, 100% { box-shadow: none; } 30% { box-shadow: 0 0 0 2px var(--acc); } }

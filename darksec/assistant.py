@@ -36,6 +36,7 @@ CONFIRMABLE_TOOLS = {
     "resolve_incident", "update_checklist", "log_water_test", "write_system_file",
     "create_waypoint", "update_task", "update_incident", "update_mission_log",
     "delete_mission_log", "delete_inventory", "reset_checklist", "save_sitrep",
+    "remember_fact",
 }
 DEFAULT_BASE = "http://127.0.0.1:11434"
 DEFAULT_KEEP_ALIVE = "30m"
@@ -1311,6 +1312,7 @@ _WATER_HINTS = re.compile(r"\b(water test|water log|chlorine|turbidity|potable|w
 _WEATHER_HINTS = re.compile(r"\b(weather|forecast|temperature|how hot|how cold|wind|rain|snow|storm|humidity|aqi|air quality)\b", re.I)
 _DEFCON_HINTS = re.compile(r"\b(defcon|threat level|alert level|readiness level|market signals?)\b", re.I)
 _TRIP_HINTS = re.compile(r"\b(trips?|check-?in|patrol|convoy|travel plan|going out|return time)\b", re.I)
+_MEMORY_HINTS = re.compile(r"\b(remember|memorize|memory|standing fact|from now on|keep in mind)\b", re.I)
 _LOG_HINTS = re.compile(r"\b(mission log|journal|log entr(?:y|ies)|what did i (?:log|record)|log (?:this|that|it)|record (?:this|that|it))\b", re.I)
 _LIBRARY_HINTS = re.compile(r"\b(manuals?|documents?|pdfs?|books?|guides?|handbooks?|library|field manual)\b", re.I)
 _SITREP_HINTS = re.compile(
@@ -1349,6 +1351,7 @@ _TOOL_GROUPS = {
     "calc": {"list_calculators", "calculate"},
     "nav": {"convert_coordinates", "distance_bearing", "list_waypoints", "create_waypoint"},
     "medical": {"list_patients", "get_patient", "list_vitals", "list_medications"},
+    "memory": {"remember_fact"},
 }
 
 
@@ -1374,6 +1377,8 @@ def select_tool_names(cfg: dict, prompt: str) -> set[str] | None:
         selected |= _TOOL_GROUPS["defcon"]
     if _TRIP_HINTS.search(text):
         selected |= _TOOL_GROUPS["trips"]
+    if _MEMORY_HINTS.search(text):
+        selected |= _TOOL_GROUPS["memory"]
     if _LOG_HINTS.search(text):
         selected |= _TOOL_GROUPS["log"]
     if _LIBRARY_HINTS.search(text):
@@ -1462,7 +1467,7 @@ def _wants_time_context(query: str) -> bool:
     return bool(_TIME_HINTS.search(str(query or "")))
 
 
-def build_messages(db: Database, user_text: str, history: list[dict] | None = None, context: Any = None, images: list | None = None, include_tools: bool | None = None, max_chars: int | None = None, max_messages: int | None = None, meta: dict | None = None, extra_context: str = "") -> list[dict]:
+def build_messages(db: Database, user_text: str, history: list[dict] | None = None, context: Any = None, images: list | None = None, include_tools: bool | None = None, max_chars: int | None = None, max_messages: int | None = None, meta: dict | None = None, extra_context: str = "", plan_first: bool = False) -> list[dict]:
     cfg = _settings(db)
     if include_tools is None:
         include_tools = bool(cfg.get("tools", True))
@@ -1482,6 +1487,22 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
         f"Units: {cfg['units']}. Operator callsign: {cfg['callsign'] or 'unknown'} "
         f"(the person using the console, not you). OPSEC mode: {'on' if cfg['opsec_mode'] else 'off'}."
     )
+    if plan_first:
+        sys += (
+            "\nPLAN MODE: do not perform any action and do not call tools. Reply with a short "
+            "numbered plan of the exact steps you would take, naming the records, files or notes "
+            "involved and flagging anything destructive or irreversible. Keep it brief. "
+            "End with the line 'AWAITING APPROVAL'."
+        )
+    try:
+        memory_rows = db.query("SELECT text FROM assistant_memory ORDER BY id ASC LIMIT 40")
+    except Exception:
+        memory_rows = []
+    memory = [str(r["text"] or "").strip()[:300] for r in memory_rows
+              if str(r["text"] or "").strip()]
+    if memory:
+        sys += ("\nStanding facts the operator chose to remember (authoritative; "
+                "do not invent others):\n- " + "\n- ".join(memory))
     if include_tools:
         sys += (
             "\nYou can act on the operator's system with these tools: "
@@ -1532,7 +1553,8 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
     kept: list[dict] = []
     budget = max(1200, int(max_chars or 6000))
     message_limit = max(2, int(max_messages or 8))
-    for m in reversed((history or [])[-20:]):
+    candidates: list[dict] = []
+    for m in (history or [])[-20:]:
         if not isinstance(m, dict):
             continue
         role = m.get("role")
@@ -1541,13 +1563,19 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
             continue
         if cfg.get("history_filter", True) and _history_is_poisoned(m):
             continue
-        content = content[:2000]
+        candidates.append(m)
+    for m in reversed(candidates):
+        content = str(m.get("content") or "")[:2000]
         if budget - len(content) < 0:
             break
         budget -= len(content)
-        kept.append({"role": role, "content": content})
+        kept.append({"role": m.get("role"), "content": content})
         if len(kept) >= message_limit:
             break
+    dropped = len(candidates) - len(kept)
+    if dropped and isinstance(meta, dict):
+        meta["history_trimmed"] = {"dropped": dropped, "kept": len(kept),
+                                   "limit": message_limit}
     msgs.extend(reversed(kept))
 
     # Volatile context is injected only when it can help. When it is absent
@@ -1666,6 +1694,23 @@ _FIELD_TOOL_SPECS = [
         },
     },
 ]
+
+
+_MEMORY_TOOL_SPEC = {
+    "type": "function",
+    "function": {
+        "name": "remember_fact",
+        "description": ("Propose a standing fact to remember across chats (e.g. team roles, "
+                        "call sign, allergies, base location). The operator must confirm it."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "One short, self-contained fact."},
+            },
+            "required": ["text"],
+        },
+    },
+}
 
 
 def tool_specs(cfg: dict | None = None) -> list[dict]:
@@ -2403,7 +2448,7 @@ def tool_specs(cfg: dict | None = None) -> list[dict]:
                 },
             },
         ])
-    return specs + _FIELD_TOOL_SPECS
+    return specs + _FIELD_TOOL_SPECS + [_MEMORY_TOOL_SPEC]
 
 
 # ------------------------------------------------------------ tool discovery
@@ -2595,7 +2640,7 @@ def _tools_for_turn(cfg: dict, prompt: str, tool_executor) -> list[dict] | None:
                  if spec["function"]["name"] not in ("save_note", "save_log_entry")]
     return specs
 
-def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, stream: bool = False, images: list | None = None, tools: list | None = None):
+def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, stream: bool = False, images: list | None = None, tools: list | None = None, plan_first: bool = False):
     cfg = _settings(db)
     if not cfg["enabled"]:
         raise ValueError("Assistant is disabled in settings.")
@@ -2616,6 +2661,8 @@ def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, 
     history_chars = max(1200, min(14000, int(num_ctx * 2.6)))
     history_messages = 8 if num_ctx < 8192 else 16
     meta: dict = {}
+    if plan_first:
+        meta["plan"] = True
     extra_context = ""
     if images:
         caps = model_capabilities(db, use_model)
@@ -2639,7 +2686,7 @@ def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, 
                               images=images, include_tools=bool(tools),
                               max_chars=history_chars,
                               max_messages=history_messages, meta=meta,
-                              extra_context=extra_context)
+                              extra_context=extra_context, plan_first=plan_first)
     payload = {
         "model": use_model,
         "messages": messages,
@@ -2653,11 +2700,11 @@ def _chat_request(db: Database, prompt: str, history: list[dict] | None = None, 
     return cfg, use_model, payload, meta
 
 
-def chat(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, images: list | None = None, tool_executor=None, interactive_confirm: bool = False) -> dict:
+def chat(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, images: list | None = None, tool_executor=None, interactive_confirm: bool = False, plan_first: bool = False) -> dict:
     cfg = _settings(db)
-    tools = _tools_for_turn(cfg, prompt, tool_executor)
+    tools = None if plan_first else _tools_for_turn(cfg, prompt, tool_executor)
     use_tools = bool(tools)
-    cfg, use_model, payload, meta = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=False, images=images, tools=tools)
+    cfg, use_model, payload, meta = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=False, images=images, tools=tools, plan_first=plan_first)
 
     messages = payload["messages"]
     tool_events: list[dict] = []
@@ -2738,16 +2785,18 @@ def chat(db: Database, prompt: str, history: list[dict] | None = None, context: 
         "tools": tool_events,
         "sources": meta.get("sources") or [],
         "ocr_used": bool(meta.get("ocr_used")),
+        "plan": bool(meta.get("plan")),
+        "history_trimmed": meta.get("history_trimmed"),
         "created_at": utcnow(),
     }
 
 
-def chat_stream(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, images: list | None = None, tool_executor=None, tool_preflight=None):
+def chat_stream(db: Database, prompt: str, history: list[dict] | None = None, context: Any = None, model: str | None = None, think: bool | None = None, images: list | None = None, tool_executor=None, tool_preflight=None, plan_first: bool = False):
     """Yield NDJSON-friendly dicts for streaming UI updates."""
     cfg = _settings(db)
-    tools = _tools_for_turn(cfg, prompt, tool_executor)
+    tools = None if plan_first else _tools_for_turn(cfg, prompt, tool_executor)
     use_tools = bool(tools)
-    cfg, use_model, payload, meta = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=True, images=images, tools=tools)
+    cfg, use_model, payload, meta = _chat_request(db, prompt, history=history, context=context, model=model, think=think, stream=True, images=images, tools=tools, plan_first=plan_first)
     messages = payload["messages"]
     tool_events: list[dict] = []
     budget: dict = {}
@@ -2865,6 +2914,8 @@ def chat_stream(db: Database, prompt: str, history: list[dict] | None = None, co
                 "tools": tool_events,
                 "sources": meta.get("sources") or [],
                 "ocr_used": bool(meta.get("ocr_used")),
+                "plan": bool(meta.get("plan")),
+                "history_trimmed": meta.get("history_trimmed"),
                 "created_at": utcnow(),
             }
             return
