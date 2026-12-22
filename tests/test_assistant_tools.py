@@ -33,7 +33,7 @@ def test_tool_specs_shape():
         "convert_coordinates", "distance_bearing", "list_waypoints", "create_waypoint",
         "save_log_entry", "save_note",
         "get_weather", "get_defcon", "list_trips", "list_low_stock", "list_due_tasks",
-        "search_vault_notes", "remember_fact",
+        "search_vault_notes", "remember_fact", "get_almanac",
     }
     for spec in assistant.tool_specs():
         assert spec["type"] == "function"
@@ -178,7 +178,7 @@ def test_system_prompt_is_stable_and_volatile_context_is_separate(tmpdb):
     assert a[-1]["role"] == "user"
 
     timed = assistant.build_messages(tmpdb, "what time is it in UTC?", include_tools=False)
-    assert any("Current UTC time" in m["content"] for m in timed)
+    assert any("Current local time" in m["content"] and "UTC:" in m["content"] for m in timed)
     assert timed[-1]["role"] == "user"
 
 
@@ -978,3 +978,36 @@ def test_build_messages_reports_trimmed_history(tmpdb):
     assistant.build_messages(tmpdb, "hello",
                              history=[{"role": "user", "content": "hi"}], meta=meta2)
     assert "history_trimmed" not in meta2
+
+
+# ---------------------------------------------------------------- clock
+def test_time_question_detection():
+    assert assistant.time_question("what time is it?")
+    assert assistant.time_question("what's the date today")
+    assert not assistant.time_question("what time is it and what tasks are due")
+    assert not assistant.time_question("check my inventory")
+
+
+def test_time_reply_is_authoritative(tmpdb):
+    import re
+    out = server.ai_time_reply(tmpdb)
+    assert out["ok"] and out["model"] == "clock"
+    assert "Local time" in out["content"] and "UTC" in out["content"]
+    assert len(re.findall(r"\d{2}:\d{2}:\d{2}", out["content"])) >= 2
+
+
+def test_time_context_includes_local_and_utc(tmpdb):
+    cfg = assistant._settings(tmpdb)
+    text = assistant.time_context(cfg)
+    assert "Current local time:" in text and "UTC:" in text and "weekday:" in text
+
+
+def test_almanac_tool_is_selected_and_computed(tmpdb):
+    cfg = assistant._settings(tmpdb)
+    names = {s["function"]["name"] for s in
+             assistant._tools_for_turn(cfg, "when is sunset tonight", lambda n, a: {})}
+    assert "get_almanac" in names
+    out = server.ai_almanac(tmpdb)
+    assert out["ok"] is True
+    assert out["sun"].get("next_set") or out["sun"].get("next_rise")
+    assert out["moon"].get("phase_name")

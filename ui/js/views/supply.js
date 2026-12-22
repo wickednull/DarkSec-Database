@@ -377,49 +377,19 @@ let zxingLoader = null;
 
 function zxingReader() {
   if (!zxingLoader) {
-    zxingLoader = import("../../vendor/zxing/zxing.min.js").then(() => {
-      const ZX = window.ZXing;
-      if (!ZX || !ZX.MultiFormatReader) throw new Error("Bundled barcode decoder failed to load");
-      const hints = new Map();
-      hints.set(ZX.DecodeHintType.TRY_HARDER, true);
-      hints.set(ZX.DecodeHintType.POSSIBLE_FORMATS, [
-        ZX.BarcodeFormat.EAN_13, ZX.BarcodeFormat.EAN_8,
-        ZX.BarcodeFormat.UPC_A, ZX.BarcodeFormat.UPC_E,
-        ZX.BarcodeFormat.CODE_128, ZX.BarcodeFormat.CODE_39,
-        ZX.BarcodeFormat.QR_CODE,
-      ]);
-      const reader = new ZX.MultiFormatReader();
-      reader.setHints(hints);
-      return { ZX, reader };
+    zxingLoader = import("../../vendor/zxing-wasm/es/reader/index.js").then((mod) => {
+      // The default locateFile points at a CDN; keep everything on this machine.
+      mod.prepareZXingModule({
+        overrides: {
+          locateFile: (path, prefix) => path.endsWith(".wasm")
+            ? `/ui/vendor/zxing-wasm/reader/${path}`
+            : prefix + path,
+        },
+      });
+      return mod;
     }).catch((err) => { zxingLoader = null; throw err; });
   }
   return zxingLoader;
-}
-
-function otsuBinarize(ctx, width, height) {
-  const image = ctx.getImageData(0, 0, width, height);
-  const px = image.data;
-  const total = px.length / 4;
-  const hist = new Uint32Array(256);
-  for (let i = 0; i < px.length; i += 4) hist[((px[i] + px[i + 1] + px[i + 2]) / 3) | 0] += 1;
-  let sumAll = 0;
-  for (let i = 0; i < 256; i++) sumAll += i * hist[i];
-  let sumB = 0, weightB = 0, best = 0, threshold = 128;
-  for (let i = 0; i < 256; i++) {
-    weightB += hist[i];
-    if (!weightB) continue;
-    const weightF = total - weightB;
-    if (!weightF) break;
-    sumB += i * hist[i];
-    const meanB = sumB / weightB, meanF = (sumAll - sumB) / weightF;
-    const between = weightB * weightF * (meanB - meanF) ** 2;
-    if (between > best) { best = between; threshold = i; }
-  }
-  for (let i = 0; i < px.length; i += 4) {
-    const value = (px[i] + px[i + 1] + px[i + 2]) / 3 > threshold ? 255 : 0;
-    px[i] = px[i + 1] = px[i + 2] = value;
-  }
-  ctx.putImageData(image, 0, 0);
 }
 
 async function scanBarcode(root, items) {
@@ -462,6 +432,13 @@ async function scanBarcode(root, items) {
       video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: false,
     });
+    try {
+      const track = stream.getVideoTracks()[0];
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      if (Array.isArray(caps.focusMode) && caps.focusMode.includes("continuous")) {
+        await track.applyConstraints({ advanced: [{ focusMode: "continuous" }] });
+      }
+    } catch {}
     video.srcObject = stream;
     await video.play();
     if (hasNative) {
@@ -482,40 +459,39 @@ async function scanBarcode(root, items) {
         } catch {}
       }, 350);
     } else {
-      const { ZX, reader } = await zxingReader();
+      // ZXing-C++ (WASM) handles 1D product codes far better than the JS port.
+      const zx = await zxingReader();
       const canvas = document.createElement("canvas");
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      // Rotate strategies: plain frames suit clean codes, upscaling helps 2D
-      // codes, and an Otsu threshold rescues washed-out 1D product barcodes.
-      const strategies = [
-        { mode: "raw", bin: "hybrid" },
-        { mode: "up2", bin: "global" },
-        { mode: "otsu", bin: "hybrid" },
-      ];
+      const formats = ["EAN13", "EAN8", "UPCA", "UPCE", "Code128", "Code39", "QRCode"];
+      const binarizers = ["LocalAverage", "GlobalHistogram", "FixedThreshold"];
+      let busy = false;
       let tick = 0;
       status.textContent = "Scanning… fill the frame with the barcode.";
-      timer = setInterval(() => {
-        if (!stream) return;
+      timer = setInterval(async () => {
+        if (!stream || busy) return;
         const w = video.videoWidth, ht = video.videoHeight;
         if (!w || !ht) return;
-        const strategy = strategies[tick++ % strategies.length];
-        const scale = Math.min(1, 800 / w);
-        const baseW = Math.max(1, Math.round(w * scale));
-        const baseH = Math.max(1, Math.round(ht * scale));
-        const factor = strategy.mode === "up2" ? 2 : 1;
-        canvas.width = baseW * factor;
-        canvas.height = baseH * factor;
+        // Product codes need sharp module edges; upscaling toward ~1280 px
+        // measurably improves the 1D decoder, and rotating binarizers covers
+        // washed-out or high-contrast frames.
+        const scale = Math.min(2, Math.max(1, 1280 / w));
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(ht * scale));
+        busy = true;
         try {
           ctx.imageSmoothingEnabled = true;
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-          if (strategy.mode === "otsu") otsuBinarize(ctx, canvas.width, canvas.height);
-          const source = new ZX.HTMLCanvasElementLuminanceSource(canvas);
-          const Binarizer = strategy.bin === "global" ? ZX.GlobalHistogramBinarizer : ZX.HybridBinarizer;
-          const bitmap = new ZX.BinaryBitmap(new Binarizer(source));
-          const result = reader.decode(bitmap);
-          if (result) onCode(result.getText());
+          const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const results = await zx.readBarcodes(image, {
+            formats, tryHarder: true, tryRotate: true, maxNumberOfSymbols: 1,
+            binarizer: binarizers[tick++ % binarizers.length],
+          });
+          const text = results?.[0]?.text;
+          if (text && stream) onCode(text);
         } catch {}
-      }, 350);
+        finally { busy = false; }
+      }, 300);
     }
   } catch (err) {
     stop();

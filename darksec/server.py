@@ -2979,6 +2979,59 @@ def _live_aircraft_merged(db: Database, limit: int = 400) -> list[dict]:
 
 
 # ------------------------------------------------------- assistant field reads
+def ai_time_reply(d: Database) -> dict:
+    """Deterministic answer for pure clock/date questions (never model-cached)."""
+    cfg = assistant._settings(d)
+    zone = str(cfg.get("timezone") or "auto")
+    now = assistant.local_now(zone)
+    utc = datetime.now(timezone.utc)
+    label = now.tzname() or (zone if zone != "auto" else "local")
+    lines = [
+        f"**Local time:** {now.strftime('%H:%M:%S')} ({label}) on {now.strftime('%A, %Y-%m-%d')}",
+        f"**UTC:** {utc.strftime('%H:%M:%S')} on {utc.strftime('%Y-%m-%d')} (Zulu)",
+    ]
+    offset = now.utcoffset()
+    if offset is not None:
+        total = int(offset.total_seconds())
+        sign = "+" if total >= 0 else "-"
+        total = abs(total)
+        lines.append(f"**Offset:** UTC{sign}{total // 3600:02d}:{(total % 3600) // 60:02d}")
+    return {"ok": True, "model": "clock", "content": "\n\n".join(lines),
+            "thinking": "", "thinking_present": False, "tools": [], "sources": [],
+            "created_at": utcnow()}
+
+
+def ai_almanac(d: Database) -> dict:
+    """Sun/moon/planet almanac at the configured position (computed locally)."""
+    from . import astro
+    s = d.all_settings()
+    try:
+        lat = float(s.get("lat"))
+        lon = float(s.get("lon"))
+        elev = float(s.get("elevation_m") or 0)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "Set an operator position in Settings first."}
+    try:
+        data = astro.celestial(lat, lon, elev)
+    except Exception as exc:
+        return {"ok": False, "error": f"Almanac unavailable: {str(exc)[:200]}"}
+    sun = data.get("sun") or {}
+    moon = data.get("moon") or {}
+    return {
+        "ok": True,
+        "utc": data.get("utc"),
+        "note": "Event times are UTC.",
+        "position": data.get("observer"),
+        "sun": {k: sun.get(k) for k in ("next_rise", "next_set", "civil_dawn", "civil_dusk",
+                                       "nautical_dawn", "nautical_dusk", "astro_dawn", "astro_dusk",
+                                       "altitude_deg", "azimuth_deg")},
+        "moon": {k: moon.get(k) for k in ("phase_name", "illumination_pct", "age_days",
+                                         "next_rise", "next_set")},
+        "planets": (data.get("planets") or [])[:7],
+        "week": (data.get("week") or [])[:3],
+    }
+
+
 def ai_weather_status(d: Database) -> dict:
     """Cached local weather snapshot for the assistant."""
     try:
@@ -3759,6 +3812,8 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                     return ai_weather_status(d)
                 if name == "get_defcon":
                     return ai_defcon_status()
+                if name == "get_almanac":
+                    return ai_almanac(d)
                 if name == "list_trips":
                     return ai_trips_list(d, args.get("status") or "", args.get("limit") or 15)
                 if name == "list_low_stock":
@@ -4124,7 +4179,9 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 raise HTTPException(status_code=400,
                                     detail=f"Selected model does not advertise image generation (capabilities: {names}).")
         direct = None
-        if mode != "image" and not plan_first and assistant.referential_save_intent(prompt):
+        if mode != "image" and assistant.time_question(prompt):
+            direct = ai_time_reply(d)
+        if mode != "image" and direct is None and not plan_first and assistant.referential_save_intent(prompt):
             save_text = assistant.last_reference_text(history, prompt)
             if save_text:
                 if v.configured() and not v.unlocked():
@@ -4232,7 +4289,9 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                 else:
                     save_fast = (vault_save_fast_events(d, v, prompt, history)
                                  if assistant.referential_save_intent(prompt) and not plan_first else None)
-                    if save_fast is not None:
+                    if assistant.time_question(prompt):
+                        iterator = iter([{"type": "done", **ai_time_reply(d)}])
+                    elif save_fast is not None:
                         iterator = save_fast
                     elif assistant.vault_direct_read_intent(prompt) and not plan_first:
                         iterator = vault_fast_events(d, v, prompt)

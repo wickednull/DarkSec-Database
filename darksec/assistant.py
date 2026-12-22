@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +89,7 @@ def _settings(db: Database) -> dict:
         "opsec_mode": bool(s.get("opsec_mode", False)),
         "units": s.get("units") or "metric",
         "callsign": s.get("callsign") or "",
+        "timezone": str(s.get("timezone") or "auto"),
     }
 
 
@@ -1313,6 +1315,7 @@ _WEATHER_HINTS = re.compile(r"\b(weather|forecast|temperature|how hot|how cold|w
 _DEFCON_HINTS = re.compile(r"\b(defcon|threat level|alert level|readiness level|market signals?)\b", re.I)
 _TRIP_HINTS = re.compile(r"\b(trips?|check-?in|patrol|convoy|travel plan|going out|return time)\b", re.I)
 _MEMORY_HINTS = re.compile(r"\b(remember|memorize|memory|standing fact|from now on|keep in mind)\b", re.I)
+_ASTRO_HINTS = re.compile(r"\b(almanac|sunrise|sunset|twilight|dawn|dusk|moon|moonrise|moonset|planets?|daylight|golden hour)\b", re.I)
 _LOG_HINTS = re.compile(r"\b(mission log|journal|log entr(?:y|ies)|what did i (?:log|record)|log (?:this|that|it)|record (?:this|that|it))\b", re.I)
 _LIBRARY_HINTS = re.compile(r"\b(manuals?|documents?|pdfs?|books?|guides?|handbooks?|library|field manual)\b", re.I)
 _SITREP_HINTS = re.compile(
@@ -1347,6 +1350,7 @@ _TOOL_GROUPS = {
     "weather": {"get_weather"},
     "defcon": {"get_defcon"},
     "trips": {"list_trips"},
+    "astro": {"get_almanac"},
     "system": {"list_system_directory", "read_system_file", "write_system_file"},
     "calc": {"list_calculators", "calculate"},
     "nav": {"convert_coordinates", "distance_bearing", "list_waypoints", "create_waypoint"},
@@ -1379,6 +1383,8 @@ def select_tool_names(cfg: dict, prompt: str) -> set[str] | None:
         selected |= _TOOL_GROUPS["trips"]
     if _MEMORY_HINTS.search(text):
         selected |= _TOOL_GROUPS["memory"]
+    if _ASTRO_HINTS.search(text):
+        selected |= _TOOL_GROUPS["astro"]
     if _LOG_HINTS.search(text):
         selected |= _TOOL_GROUPS["log"]
     if _LIBRARY_HINTS.search(text):
@@ -1465,6 +1471,43 @@ _TIME_HINTS = re.compile(
 
 def _wants_time_context(query: str) -> bool:
     return bool(_TIME_HINTS.search(str(query or "")))
+
+
+# Words that mean the operator wants something done, not just the clock.
+_ACTION_HINTS = re.compile(
+    r"\b(tasks?|inventory|stock|notes?|vault|log|save|record|checklists?|patients?|"
+    r"vitals?|waypoints?|trips?|incidents?|files?|library|manuals?|weather|defcon|"
+    r"almanac|sunset|sunrise|moon)\b",
+    re.IGNORECASE,
+)
+
+
+def time_question(query: str) -> bool:
+    """True for a pure clock/date question that can be answered without a model."""
+    text = str(query or "")
+    return bool(_TIME_HINTS.search(text)) and not _ACTION_HINTS.search(text)
+
+
+def local_now(tz_name: str = "auto") -> datetime:
+    """Current time in the operator's configured zone (system local as fallback)."""
+    if tz_name and str(tz_name) != "auto":
+        try:
+            from zoneinfo import ZoneInfo
+            return datetime.now(ZoneInfo(str(tz_name)))
+        except Exception:
+            pass
+    return datetime.now().astimezone()
+
+
+def time_context(cfg: dict) -> str:
+    """Authoritative clock text for the reference-context message."""
+    zone = str((cfg or {}).get("timezone") or "auto")
+    now = local_now(zone)
+    utc = datetime.now(timezone.utc)
+    label = now.tzname() or (zone if zone != "auto" else "local")
+    return (f"Current local time: {now.strftime('%Y-%m-%d %H:%M:%S')} {label}; "
+            f"UTC: {utc.strftime('%Y-%m-%d %H:%M:%SZ')}; weekday: {now.strftime('%A')}. "
+            "This clock reading is authoritative for this turn; ignore older times in the conversation.")
 
 
 def build_messages(db: Database, user_text: str, history: list[dict] | None = None, context: Any = None, images: list | None = None, include_tools: bool | None = None, max_chars: int | None = None, max_messages: int | None = None, meta: dict | None = None, extra_context: str = "", plan_first: bool = False) -> list[dict]:
@@ -1583,7 +1626,7 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
     # prefix, so a new turn only evaluates the latest question.
     context_parts: list[str] = []
     if _wants_time_context(user_text):
-        context_parts.append(f"Current UTC time: {utcnow()}.")
+        context_parts.append(time_context(cfg))
     if extra_context:
         context_parts.append(extra_context)
     ctx = _safe_context(context)
@@ -1621,6 +1664,14 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
 # Read-only field tools. Each wraps an existing server data source, so the
 # assistant can act on more of the console without adding write paths.
 _FIELD_TOOL_SPECS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_almanac",
+            "description": "Sunrise/sunset, twilight, moon phase and planet positions at the operator's position, with the current time (all event times UTC).",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
     {
         "type": "function",
         "function": {
