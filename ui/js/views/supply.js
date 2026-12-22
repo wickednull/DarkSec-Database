@@ -396,6 +396,32 @@ function zxingReader() {
   return zxingLoader;
 }
 
+function otsuBinarize(ctx, width, height) {
+  const image = ctx.getImageData(0, 0, width, height);
+  const px = image.data;
+  const total = px.length / 4;
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < px.length; i += 4) hist[((px[i] + px[i + 1] + px[i + 2]) / 3) | 0] += 1;
+  let sumAll = 0;
+  for (let i = 0; i < 256; i++) sumAll += i * hist[i];
+  let sumB = 0, weightB = 0, best = 0, threshold = 128;
+  for (let i = 0; i < 256; i++) {
+    weightB += hist[i];
+    if (!weightB) continue;
+    const weightF = total - weightB;
+    if (!weightF) break;
+    sumB += i * hist[i];
+    const meanB = sumB / weightB, meanF = (sumAll - sumB) / weightF;
+    const between = weightB * weightF * (meanB - meanF) ** 2;
+    if (between > best) { best = between; threshold = i; }
+  }
+  for (let i = 0; i < px.length; i += 4) {
+    const value = (px[i] + px[i + 1] + px[i + 2]) / 3 > threshold ? 255 : 0;
+    px[i] = px[i + 1] = px[i + 2] = value;
+  }
+  ctx.putImageData(image, 0, 0);
+}
+
 async function scanBarcode(root, items) {
   if (!navigator.mediaDevices?.getUserMedia) { toast("No camera interface available", "warn"); return; }
   if (!window.isSecureContext) {
@@ -459,22 +485,37 @@ async function scanBarcode(root, items) {
       const { ZX, reader } = await zxingReader();
       const canvas = document.createElement("canvas");
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
-      status.textContent = "Scanning…";
+      // Rotate strategies: plain frames suit clean codes, upscaling helps 2D
+      // codes, and an Otsu threshold rescues washed-out 1D product barcodes.
+      const strategies = [
+        { mode: "raw", bin: "hybrid" },
+        { mode: "up2", bin: "global" },
+        { mode: "otsu", bin: "hybrid" },
+      ];
+      let tick = 0;
+      status.textContent = "Scanning… fill the frame with the barcode.";
       timer = setInterval(() => {
         if (!stream) return;
         const w = video.videoWidth, ht = video.videoHeight;
         if (!w || !ht) return;
-        const scale = Math.min(1, 960 / w);
-        canvas.width = Math.max(1, Math.round(w * scale));
-        canvas.height = Math.max(1, Math.round(ht * scale));
+        const strategy = strategies[tick++ % strategies.length];
+        const scale = Math.min(1, 800 / w);
+        const baseW = Math.max(1, Math.round(w * scale));
+        const baseH = Math.max(1, Math.round(ht * scale));
+        const factor = strategy.mode === "up2" ? 2 : 1;
+        canvas.width = baseW * factor;
+        canvas.height = baseH * factor;
         try {
+          ctx.imageSmoothingEnabled = true;
           ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          if (strategy.mode === "otsu") otsuBinarize(ctx, canvas.width, canvas.height);
           const source = new ZX.HTMLCanvasElementLuminanceSource(canvas);
-          const bitmap = new ZX.BinaryBitmap(new ZX.HybridBinarizer(source));
+          const Binarizer = strategy.bin === "global" ? ZX.GlobalHistogramBinarizer : ZX.HybridBinarizer;
+          const bitmap = new ZX.BinaryBitmap(new Binarizer(source));
           const result = reader.decode(bitmap);
           if (result) onCode(result.getText());
         } catch {}
-      }, 400);
+      }, 350);
     }
   } catch (err) {
     stop();
