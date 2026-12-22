@@ -3394,7 +3394,7 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         resp.headers.setdefault("Referrer-Policy", "no-referrer")
-        resp.headers.setdefault("Permissions-Policy", "geolocation=(self), microphone=(), camera=()")
+        resp.headers.setdefault("Permissions-Policy", "geolocation=(self), microphone=(self), camera=(self)")
         resp.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
         resp.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
         is_html = path == "/" or path == "/ui/" or path.endswith(".html")

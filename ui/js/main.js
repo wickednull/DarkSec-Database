@@ -36,7 +36,7 @@ const ROUTES = {
   comms: { title: "Communications", group: "OPERATIONS", icon: "radio", load: lazyView(() => import("./views/comms.js?v=comms-1")) },
   sdr: { title: "SDR / Spectrum", group: "OPERATIONS", icon: "antenna", load: lazyView(() => import("./views/sdr.js?v=sdr-8")) },
   medical: { title: "Field Medicine", group: "OPERATIONS", icon: "medical", load: lazyView(() => import("./views/medical.js")) },
-  supply: { title: "Water / Food / Power", group: "OPERATIONS", icon: "drop", load: lazyView(() => import("./views/supply.js?v=barcode-1")) },
+  supply: { title: "Water / Food / Power", group: "OPERATIONS", icon: "drop", load: lazyView(() => import("./views/supply.js?v=barcode-2")) },
   cbrn: { title: "CBRN", group: "OPERATIONS", icon: "radiation", load: lazyView(() => import("./views/cbrn.js?v=opsec-1")) },
   security: { title: "Security & Vault", group: "OPERATIONS", icon: "shield", load: lazyView(() => import("./views/security.js?v=vault-notes-1")) },
   logistics: { title: "Logistics", group: "OPERATIONS", icon: "box", load: lazyView(() => import("./views/logistics.js")) },
