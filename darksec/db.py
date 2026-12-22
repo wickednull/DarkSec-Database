@@ -188,8 +188,38 @@ CREATE TABLE IF NOT EXISTS inventory (
     expires TEXT,
     location TEXT DEFAULT '',
     notes TEXT DEFAULT '',
+    barcode TEXT DEFAULT '',
     updated TEXT
 );
+
+CREATE TABLE IF NOT EXISTS inventory_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL,
+    ts TEXT NOT NULL,
+    action TEXT NOT NULL,
+    name TEXT,
+    qty_before REAL,
+    qty_after REAL,
+    delta REAL,
+    min_before REAL,
+    min_after REAL
+);
+
+CREATE TRIGGER IF NOT EXISTS inventory_hist_ins AFTER INSERT ON inventory BEGIN
+    INSERT INTO inventory_history(item_id, ts, action, name, qty_before, qty_after, delta, min_before, min_after)
+    VALUES (NEW.id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'CREATE', NEW.name, NULL, NEW.qty, NEW.qty, NULL, NEW.min_qty);
+END;
+
+CREATE TRIGGER IF NOT EXISTS inventory_hist_upd AFTER UPDATE ON inventory
+WHEN OLD.qty IS NOT NEW.qty OR OLD.min_qty IS NOT NEW.min_qty OR OLD.name IS NOT NEW.name BEGIN
+    INSERT INTO inventory_history(item_id, ts, action, name, qty_before, qty_after, delta, min_before, min_after)
+    VALUES (NEW.id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'UPDATE', NEW.name, OLD.qty, NEW.qty, NEW.qty - OLD.qty, OLD.min_qty, NEW.min_qty);
+END;
+
+CREATE TRIGGER IF NOT EXISTS inventory_hist_del BEFORE DELETE ON inventory BEGIN
+    INSERT INTO inventory_history(item_id, ts, action, name, qty_before, qty_after, delta, min_before, min_after)
+    VALUES (OLD.id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'DELETE', OLD.name, OLD.qty, NULL, -OLD.qty, OLD.min_qty, NULL);
+END;
 
 CREATE TABLE IF NOT EXISTS caches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -426,6 +456,8 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_incidents_resolved_ts ON incidents(resolved, ts DESC)",
     "CREATE INDEX IF NOT EXISTS idx_inventory_name ON inventory(name)",
     "CREATE INDEX IF NOT EXISTS idx_inventory_stock ON inventory(qty, min_qty)",
+    "CREATE INDEX IF NOT EXISTS idx_inventory_barcode ON inventory(barcode)",
+    "CREATE INDEX IF NOT EXISTS idx_inventory_history_item ON inventory_history(item_id, id DESC)",
     "CREATE INDEX IF NOT EXISTS idx_notes_updated ON notes(updated DESC)",
     "CREATE INDEX IF NOT EXISTS idx_log_category_ts ON log_entries(category, ts DESC)",
     "CREATE INDEX IF NOT EXISTS idx_waypoints_created ON waypoints(created DESC)",
@@ -623,6 +655,11 @@ class Database:
         task_cols = {r["name"] for r in self.query("PRAGMA table_info(tasks)")}
         if "recurrence" not in task_cols:
             self.execute("ALTER TABLE tasks ADD COLUMN recurrence TEXT DEFAULT ''")
+
+        # Inventory barcode column for scanner input and CSV import.
+        inv_cols = {r["name"] for r in self.query("PRAGMA table_info(inventory)")}
+        if "barcode" not in inv_cols:
+            self.execute("ALTER TABLE inventory ADD COLUMN barcode TEXT DEFAULT ''")
 
         # Encrypted chat history marks each row so plaintext history can be
         # migrated in place without guessing from the content.

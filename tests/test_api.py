@@ -2280,3 +2280,36 @@ def test_memory_records_api_and_purge(client):
     db = Database(config.DB_PATH)
     assert db.one("SELECT count(*) c FROM assistant_memory")["c"] == 0
     db.close()
+
+
+def test_inventory_csv_import_history_and_cache_label(client):
+    csv_text = ("name,category,qty,unit,min_qty,location,barcode\n"
+                "IMPORT FILTER,WATER,2,ea,1,SHELF,012345678905\n")
+    out = client.post("/api/logistics/inventory/import", json={"csv": csv_text}).json()
+    assert out["ok"] and out["added"] == 1
+
+    # Merge by barcode updates the existing row instead of duplicating it.
+    out = client.post("/api/logistics/inventory/import",
+                      json={"csv": "name,qty,barcode\nIMPORT FILTER RENAMED,5,012345678905\n"}).json()
+    assert out["updated"] == 1
+    items = client.get("/api/records/inventory").json()["items"]
+    matches = [i for i in items if i["barcode"] == "012345678905"]
+    assert len(matches) == 1 and matches[0]["qty"] == 5
+    item = matches[0]
+
+    exported = client.get("/api/logistics/inventory/export.csv")
+    assert exported.status_code == 200 and "IMPORT FILTER RENAMED" in exported.text
+
+    hist = client.get(f"/api/logistics/inventory/{item['id']}/history").json()["items"]
+    upd = next(r for r in hist if r["action"] == "UPDATE")
+    assert upd["qty_before"] == 2 and upd["qty_after"] == 5 and upd["delta"] == 3
+
+    cache = client.post("/api/records/caches",
+                        json={"name": "RIDGE CACHE", "lat": 39.1, "lon": -98.2,
+                              "status": "ACTIVE", "contents": "water"}).json()
+    label = client.get(f"/api/logistics/cache-label/{cache['id']}.svg")
+    assert label.status_code == 200
+    assert "<svg" in label.text and "RIDGE CACHE" in label.text
+
+    client.delete(f"/api/records/caches/{cache['id']}")
+    client.delete(f"/api/records/inventory/{item['id']}")

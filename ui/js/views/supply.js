@@ -1,11 +1,12 @@
 /* Water, food and power: operator logs, stock awareness and field formulas. */
-import { api } from "../api.js";
+import { api, download } from "../api.js";
 import {
   h, panel, stat, badge, btn, pageHead, alertStrip, emptyState, loading, fmt, toast, tabs,
+  modal,
 } from "../components.js";
 import { openRecordForm, deleteRecord, recordTable, rowActions } from "../records.js";
 import { calculatorGrid } from "../calculators.js";
-import { kv, progressBar, referenceSection } from "./shared.js?v=opsec-1";
+import { kv, progressBar, referenceSection, readTextFile } from "./shared.js?v=opsec-1";
 
 let lastTab = "water";
 
@@ -311,7 +312,12 @@ function inventorySection(root, items, lowItems) {
     sub: `${items.length} line items · ${lowItems.length} low`,
     icon: "database",
     cls: "span-2 mt-14",
-    tools: [btn("NEW ITEM", { size: "sm", icon: "plus", onClick: () => addInventory(root) })],
+    tools: [
+      btn("SCAN", { size: "sm", tone: "ghost", icon: "camera", onClick: () => scanBarcode(root, items) }),
+      btn("IMPORT CSV", { size: "sm", tone: "ghost", icon: "upload", onClick: () => importInventoryCsv(root) }),
+      btn("EXPORT CSV", { size: "sm", tone: "ghost", icon: "download", onClick: () => { download("/api/logistics/inventory/export.csv"); toast("Inventory CSV export started"); } }),
+      btn("NEW ITEM", { size: "sm", icon: "plus", onClick: () => addInventory(root) }),
+    ],
     body: recordTable(items, [
       { label: "CATEGORY", key: "category", render: (r) => badge(r.category || "OTHER", r.category === "WATER" ? "cyan" : "") },
       { label: "ITEM", key: "name" },
@@ -319,13 +325,108 @@ function inventorySection(root, items, lowItems) {
       { label: "MIN", key: "min_qty", num: true, render: (r) => r.min_qty != null ? `${fmt.num(r.min_qty, 2)} ${r.unit || ""}` : "—" },
       { label: "EXPIRES", key: "expires" },
       { label: "LOCATION", key: "location" },
+      ...(items.some((r) => r.barcode) ? [{ label: "BARCODE", key: "barcode", render: (r) => h("span", { class: "mono small", text: r.barcode || "—" }) }] : []),
       { label: "UPDATED", key: "updated", render: (r) => fmt.ago(r.updated) },
       { label: "", key: "actions", render: (r) => rowActions({
+        extra: [btn("HISTORY", { size: "sm", tone: "ghost", icon: "clock", onClick: () => showInventoryHistory(r) })],
         onEdit: () => openRecordForm({ table: "inventory", item: r, onSaved: () => render(root) }),
         onDelete: () => deleteRecord("inventory", r.id, r.name || "inventory item", () => render(root)),
       }) },
     ], { empty: "Inventory is empty", emptyIcon: "box" }),
   }));
+}
+
+async function importInventoryCsv(root) {
+  const picked = await readTextFile(".csv,text/csv,text/plain");
+  if (!picked) return;
+  try {
+    const out = await api.post("/api/logistics/inventory/import", { csv: picked.text });
+    const parts = [`${out.added} added`, `${out.updated} updated`];
+    if (out.skipped) parts.push(`${out.skipped} skipped`);
+    toast(`Inventory import: ${parts.join(" · ")}`, out.skipped ? "warn" : "ok");
+    if (Array.isArray(out.errors) && out.errors.length) {
+      const body = h("div", { class: "col" }, out.errors.map((e) => h("div", { class: "small muted", text: e })));
+      const m = modal({ title: "Import issues", sub: "Rows that were skipped", narrow: true, body,
+        actions: [btn("CLOSE", { tone: "ghost", onClick: () => m.close() })] });
+    }
+    render(root);
+  } catch (err) { toast(err.message || "Import failed", "error"); }
+}
+
+async function showInventoryHistory(item) {
+  let rows = [];
+  try {
+    rows = (await api.get(`/api/logistics/inventory/${item.id}/history?limit=200`)).items || [];
+  } catch (err) { toast(err.message || "Could not load history", "error"); return; }
+  const body = h("div", { class: "col" });
+  if (!rows.length) {
+    body.appendChild(emptyState("No changes recorded yet", "Quantity and minimum changes are recorded automatically.", "clock"));
+  } else {
+    body.appendChild(h("div", { class: "scroll-x" }, recordTable(rows, [
+      { label: "TIME", key: "ts", render: (r) => h("span", { class: "tiny", text: fmt.date(r.ts) }) },
+      { label: "ACTION", key: "action", render: (r) => badge(r.action, r.action === "DELETE" ? "red" : r.action === "CREATE" ? "green" : "amber") },
+      { label: "QTY", key: "qty_after", render: (r) => h("span", { class: "mono small", text: r.qty_before == null ? `${fmt.num(r.qty_after, 2)}` : `${fmt.num(r.qty_before, 2)} → ${fmt.num(r.qty_after, 2)}` }) },
+      { label: "DELTA", key: "delta", render: (r) => h("span", { class: "mono small", text: r.delta == null ? "—" : `${Number(r.delta) > 0 ? "+" : ""}${fmt.num(r.delta, 2)}` }) },
+      { label: "MIN", key: "min_after", render: (r) => h("span", { class: "mono small", text: r.min_after == null ? "—" : fmt.num(r.min_after, 2) }) },
+    ], { empty: "No history" })));
+  }
+  modal({ title: `History · ${item.name}`, sub: "Automatic audit of quantity changes", wide: true, body });
+}
+
+async function scanBarcode(root, items) {
+  if (!("BarcodeDetector" in window)) {
+    toast("Barcode scanning is not supported in this browser. Try Chrome/Edge on Android or a desktop with BarcodeDetector.", "warn");
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia) { toast("No camera interface available", "warn"); return; }
+  if (!window.isSecureContext) {
+    toast("Camera access needs HTTPS (run with --lan-tls) or localhost", "warn");
+    return;
+  }
+  const video = h("video", { autoplay: true, playsinline: true, muted: true, style: { width: "100%", maxHeight: "52vh", background: "#000" } });
+  const status = h("div", { class: "small muted mt-6", text: "Starting camera…" });
+  let stream = null;
+  let timer = null;
+  const stop = () => {
+    if (timer) clearInterval(timer);
+    timer = null;
+    try { stream?.getTracks().forEach((t) => t.stop()); } catch {}
+    stream = null;
+  };
+  const m = modal({
+    title: "Scan barcode", sub: "Point the camera at a product code", narrow: true,
+    body: h("div", { class: "col" }, video, status),
+    actions: [btn("CANCEL", { tone: "ghost", onClick: () => { stop(); m.close(); } })],
+    onClose: stop,
+  });
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+    const detector = new window.BarcodeDetector();
+    status.textContent = "Scanning…";
+    timer = setInterval(async () => {
+      if (!stream) return;
+      try {
+        const codes = await detector.detect(video);
+        const code = codes?.[0]?.rawValue;
+        if (!code) return;
+        stop();
+        m.close();
+        const match = (items || []).find((i) => String(i.barcode || "") === String(code));
+        if (match) {
+          toast(`Matched ${match.name}`, "ok");
+          openRecordForm({ table: "inventory", item: match, onSaved: () => render(root) });
+        } else {
+          toast(`Code ${code} is not registered yet`, "warn");
+          openRecordForm({ table: "inventory", defaults: { barcode: code }, onSaved: () => render(root) });
+        }
+      } catch {}
+    }, 350);
+  } catch (err) {
+    stop();
+    status.textContent = err.message || "Camera unavailable";
+  }
 }
 
 /* ------------------------------------------------------------------ charts */

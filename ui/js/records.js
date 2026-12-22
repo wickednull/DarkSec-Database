@@ -93,6 +93,7 @@ export const RECORD_DEFS = {
       { name: "min_qty", label: "Minimum", type: "number", step: "0.01" },
       { name: "expires", label: "Expires", placeholder: "YYYY-MM or free text" },
       { name: "location", label: "Location" },
+      { name: "barcode", label: "Barcode / QR", placeholder: "Scan or type a product code" },
       { name: "notes", label: "Notes", type: "textarea", rows: 2, wide: true },
     ],
   },

@@ -385,6 +385,7 @@ function cachesSection(root, items) {
           if (r.lat == null || r.lon == null) { toast("Cache has no coordinates", "warn"); return; }
           location.hash = `#/map?lat=${encodeURIComponent(r.lat)}&lon=${encodeURIComponent(r.lon)}&zoom=13`;
         } }),
+        btn("LABEL", { size: "sm", tone: "ghost", icon: "print", onClick: () => printCacheLabel(r) }),
       ],
       onEdit: () => openRecordForm({ table: "caches", item: r, onSaved: () => reRender() }),
       onDelete: () => deleteRecord("caches", r.id, "cache", reRender),
@@ -404,6 +405,22 @@ function cachesSection(root, items) {
 
 function addCache(root) {
   openRecordForm({ table: "caches", defaults: currentPosition(), onSaved: () => reRender() });
+}
+
+async function printCacheLabel(cache) {
+  try {
+    const res = await api.raw(`/api/logistics/cache-label/${cache.id}.svg`);
+    const svg = await res.text();
+    const win = window.open("", "_blank", "width=520,height=440");
+    if (!win) { toast("Popup blocked - allow pop-ups to print labels", "warn"); return; }
+    win.document.write(`<!doctype html><title>Cache ${cache.id}</title><style>
+      body{margin:0;display:grid;place-items:center;min-height:100vh;background:#fff}
+      svg{width:min(92vw,420px);height:auto}
+      @media print{svg{width:100%}}
+    </style>${svg}`);
+    win.document.close();
+    setTimeout(() => { try { win.focus(); win.print(); } catch {} }, 350);
+  } catch (err) { toast(err.message || "Could not build the cache label", "error"); }
 }
 
 function cacheTone(status) {

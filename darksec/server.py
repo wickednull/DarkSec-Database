@@ -215,9 +215,9 @@ RECORD_TABLES: dict[str, dict] = {
     },
     "inventory": {
         "fields": ["name", "category", "qty", "unit", "min_qty", "expires", "location",
-                   "notes", "updated"],
+                   "notes", "barcode", "updated"],
         "required": ["name"], "order": "category ASC, name ASC", "stamp": "updated",
-        "search": ["name", "category", "location", "notes"],
+        "search": ["name", "category", "location", "notes", "barcode"],
     },
     "caches": {
         "fields": ["name", "lat", "lon", "contents", "status", "note", "updated"],
@@ -8466,6 +8466,160 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         rows = db(request).query(
             "SELECT * FROM inventory WHERE min_qty > 0 AND qty <= min_qty ORDER BY (qty-min_qty)")
         return {"items": [dict(r) for r in rows]}
+
+    INVENTORY_CSV_COLS = ["id", "name", "category", "qty", "unit", "min_qty", "expires",
+                          "location", "notes", "barcode", "updated"]
+
+    @app.get("/api/logistics/inventory/export.csv")
+    def inventory_export_csv(request: Request):
+        d = db(request)
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow(INVENTORY_CSV_COLS)
+        for row in d.query(f"SELECT {', '.join(INVENTORY_CSV_COLS)} FROM inventory "
+                           "ORDER BY category, name"):
+            writer.writerow([row[c] if row[c] is not None else "" for c in INVENTORY_CSV_COLS])
+        return Response(out.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition":
+                                 'attachment; filename="darksec-inventory.csv"'})
+
+    @app.post("/api/logistics/inventory/import")
+    def inventory_import(request: Request, payload: dict = Body(...)):
+        """Merge a CSV into the inventory register (matched by barcode, then name)."""
+        d = db(request)
+        text = str(payload.get("csv") or "")
+        if not text.strip():
+            raise HTTPException(status_code=400, detail="csv is required")
+        reader = csv.DictReader(io.StringIO(text))
+        if not reader.fieldnames:
+            raise HTTPException(status_code=400, detail="CSV has no header row")
+        headers = {str(f or "").strip().lower() for f in reader.fieldnames}
+        if "name" not in headers:
+            raise HTTPException(status_code=400, detail="CSV needs a name column")
+        added = updated = skipped = 0
+        errors: list[str] = []
+        for lineno, raw in enumerate(reader, start=2):
+            row = {(k or "").strip().lower(): v for k, v in raw.items() if k}
+            name = str(row.get("name") or "").strip()[:200]
+            if not name:
+                skipped += 1
+                if len(errors) < 20:
+                    errors.append(f"line {lineno}: name is empty")
+                continue
+
+            def num(key: str):
+                value = str(row.get(key) or "").strip()
+                if not value:
+                    return None
+                try:
+                    return float(value)
+                except ValueError:
+                    raise ValueError(f"{key} {value!r} is not a number")
+
+            try:
+                qty = num("qty")
+                min_qty = num("min_qty")
+            except ValueError as exc:
+                skipped += 1
+                if len(errors) < 20:
+                    errors.append(f"line {lineno}: {exc}")
+                continue
+            fields: dict[str, Any] = {}
+            for key, cap in (("category", 40), ("unit", 20), ("expires", 40),
+                             ("location", 120), ("notes", 1000), ("barcode", 80)):
+                value = str(row.get(key) or "").strip()
+                if value:
+                    fields[key] = value[:cap]
+            if qty is not None:
+                fields["qty"] = max(0.0, qty)
+            if min_qty is not None:
+                fields["min_qty"] = max(0.0, min_qty)
+            barcode = str(row.get("barcode") or "").strip()
+            existing = None
+            if barcode:
+                existing = d.one("SELECT id FROM inventory WHERE barcode=?", (barcode,))
+            if existing is None:
+                existing = d.one("SELECT id FROM inventory WHERE lower(name)=lower(?)", (name,))
+            if existing:
+                fields["name"] = name
+                fields["updated"] = utcnow()
+                d.update("inventory", existing["id"], fields)
+                updated += 1
+            else:
+                fields.update({"name": name, "updated": utcnow()})
+                fields.setdefault("category", "GENERAL")
+                fields.setdefault("unit", "ea")
+                fields.setdefault("qty", 0)
+                fields.setdefault("min_qty", 0)
+                d.insert("inventory", fields)
+                added += 1
+        d.audit("INVENTORY_IMPORT", f"added={added} updated={updated} skipped={skipped}")
+        return {"ok": True, "added": added, "updated": updated,
+                "skipped": skipped, "errors": errors}
+
+    @app.get("/api/logistics/inventory/{item_id}/history")
+    def inventory_history(request: Request, item_id: int,
+                          limit: int = Query(100, ge=1, le=500)):
+        rows = db(request).query(
+            "SELECT * FROM inventory_history WHERE item_id=? ORDER BY id DESC LIMIT ?",
+            (item_id, limit))
+        return {"items": [dict(r) for r in rows], "item_id": item_id}
+
+    @app.get("/api/logistics/cache-label/{cache_id}.svg")
+    def cache_label(request: Request, cache_id: int):
+        """Printable QR label for one cache (white background, black ink)."""
+        import html as _html
+
+        d = db(request)
+        row = d.one("SELECT * FROM caches WHERE id=?", (cache_id,))
+        if not row:
+            raise HTTPException(status_code=404, detail="Cache not found")
+        try:
+            import qrcode
+            from qrcode.constants import ERROR_CORRECT_M
+        except Exception:
+            raise HTTPException(status_code=503, detail="qrcode is not installed")
+        lat, lon = row["lat"], row["lon"]
+        coords = f"{lat:.5f}, {lon:.5f}" if lat is not None and lon is not None else "NO COORDINATES"
+        payload = "\n".join([
+            f"DARKSEC CACHE #{row['id']}", str(row["name"] or ""), coords,
+            f"STATUS: {row['status'] or 'UNKNOWN'}",
+        ])
+        qr = qrcode.QRCode(border=1, error_correction=ERROR_CORRECT_M)
+        qr.add_data(payload)
+        qr.make(fit=True)
+        matrix = qr.get_matrix()
+        cells = len(matrix)
+        box = 176 / cells
+        rects = "".join(
+            f'<rect x="{x * box:.2f}" y="{y * box:.2f}" width="{box:.2f}" height="{box:.2f}"/>'
+            for y, line in enumerate(matrix) for x, on in enumerate(line) if on)
+        name = _html.escape(str(row["name"] or "CACHE"))[:48]
+        status = _html.escape(str(row["status"] or "UNKNOWN"))
+        contents = _html.escape(str(row["contents"] or "")[:120])
+        note = _html.escape(str(row["note"] or "")[:80])
+        svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260" width="420" height="260">
+<rect width="420" height="260" fill="#fff"/>
+<rect x="7" y="7" width="406" height="246" fill="none" stroke="#000" stroke-width="2"/>
+<text x="20" y="30" font-family="monospace" font-size="13" font-weight="bold" letter-spacing="2">DARKSEC // CACHE LABEL</text>
+<text x="400" y="30" text-anchor="end" font-family="monospace" font-size="12">#{row['id']:04d}</text>
+<line x1="20" y1="38" x2="400" y2="38" stroke="#000" stroke-width="1"/>
+<g transform="translate(20,52)" fill="#000">{rects}</g>
+<text x="216" y="66" font-family="monospace" font-size="10" letter-spacing="1" fill="#444">DESIGNATION</text>
+<text x="216" y="86" font-family="monospace" font-size="18" font-weight="bold">{name}</text>
+<text x="216" y="106" font-family="monospace" font-size="9" letter-spacing="1" fill="#444">COORDINATES</text>
+<text x="216" y="122" font-family="monospace" font-size="13">{coords}</text>
+<rect x="216" y="134" width="184" height="22" fill="none" stroke="#000"/>
+<text x="224" y="149" font-family="monospace" font-size="12">STATUS: {status}</text>
+<text x="216" y="174" font-family="monospace" font-size="9" letter-spacing="1" fill="#444">CONTENTS</text>
+<text x="216" y="189" font-family="monospace" font-size="10">{contents}</text>
+<text x="216" y="206" font-family="monospace" font-size="10" fill="#333">{note}</text>
+<line x1="20" y1="238" x2="400" y2="238" stroke="#000" stroke-width="1"/>
+<text x="20" y="250" font-family="monospace" font-size="8" fill="#555">SCAN TO IDENTIFY · VERIFY CONTENTS IN PERSON · DARKSEC LABZ</text>
+</svg>'''
+        return Response(svg, media_type="image/svg+xml",
+                        headers={"Content-Disposition":
+                                 f'inline; filename="cache-{cache_id}.svg"'})
 
     @app.get("/api/logistics/export")
     def logistics_export(request: Request, fmt: str = "json"):
