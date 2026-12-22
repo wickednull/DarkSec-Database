@@ -373,28 +373,61 @@ async function showInventoryHistory(item) {
   modal({ title: `History · ${item.name}`, sub: "Automatic audit of quantity changes", wide: true, body });
 }
 
-async function scanBarcode(root, items) {
-  if (!("BarcodeDetector" in window)) {
-    toast("Barcode scanning is not supported in this browser. Try Chrome/Edge on Android or a desktop with BarcodeDetector.", "warn");
-    return;
+let zxingLoader = null;
+
+function zxingReader() {
+  if (!zxingLoader) {
+    zxingLoader = import("../../vendor/zxing/zxing.min.js").then(() => {
+      const ZX = window.ZXing;
+      if (!ZX) throw new Error("Bundled barcode decoder failed to load");
+      const hints = new Map();
+      hints.set(ZX.DecodeHintType.TRY_HARDER, true);
+      hints.set(ZX.DecodeHintType.POSSIBLE_FORMATS, [
+        ZX.BarcodeFormat.EAN_13, ZX.BarcodeFormat.EAN_8,
+        ZX.BarcodeFormat.UPC_A, ZX.BarcodeFormat.UPC_E,
+        ZX.BarcodeFormat.CODE_128, ZX.BarcodeFormat.CODE_39,
+        ZX.BarcodeFormat.QR_CODE,
+      ]);
+      return new ZX.BrowserMultiFormatReader(hints);
+    }).catch((err) => { zxingLoader = null; throw err; });
   }
+  return zxingLoader;
+}
+
+async function scanBarcode(root, items) {
   if (!navigator.mediaDevices?.getUserMedia) { toast("No camera interface available", "warn"); return; }
   if (!window.isSecureContext) {
     toast("Camera access needs HTTPS (run with --lan-tls) or localhost", "warn");
     return;
   }
+  const hasNative = "BarcodeDetector" in window;
   const video = h("video", { autoplay: true, playsinline: true, muted: true, style: { width: "100%", maxHeight: "52vh", background: "#000" } });
   const status = h("div", { class: "small muted mt-6", text: "Starting camera…" });
   let stream = null;
   let timer = null;
+  let zxing = null;
   const stop = () => {
     if (timer) clearInterval(timer);
     timer = null;
+    try { zxing?.reset(); } catch {}
+    zxing = null;
     try { stream?.getTracks().forEach((t) => t.stop()); } catch {}
     stream = null;
   };
+  const onCode = (code) => {
+    stop();
+    m.close();
+    const match = (items || []).find((i) => String(i.barcode || "") === String(code));
+    if (match) {
+      toast(`Matched ${match.name}`, "ok");
+      openRecordForm({ table: "inventory", item: match, onSaved: () => render(root) });
+    } else {
+      toast(`Code ${code} is not registered yet`, "warn");
+      openRecordForm({ table: "inventory", defaults: { barcode: code }, onSaved: () => render(root) });
+    }
+  };
   const m = modal({
-    title: "Scan barcode", sub: "Point the camera at a product code", narrow: true,
+    title: "Scan barcode", sub: hasNative ? "Native detector" : "Bundled decoder", narrow: true,
     body: h("div", { class: "col" }, video, status),
     actions: [btn("CANCEL", { tone: "ghost", onClick: () => { stop(); m.close(); } })],
     onClose: stop,
@@ -403,26 +436,24 @@ async function scanBarcode(root, items) {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false });
     video.srcObject = stream;
     await video.play();
-    const detector = new window.BarcodeDetector();
-    status.textContent = "Scanning…";
-    timer = setInterval(async () => {
-      if (!stream) return;
-      try {
-        const codes = await detector.detect(video);
-        const code = codes?.[0]?.rawValue;
-        if (!code) return;
-        stop();
-        m.close();
-        const match = (items || []).find((i) => String(i.barcode || "") === String(code));
-        if (match) {
-          toast(`Matched ${match.name}`, "ok");
-          openRecordForm({ table: "inventory", item: match, onSaved: () => render(root) });
-        } else {
-          toast(`Code ${code} is not registered yet`, "warn");
-          openRecordForm({ table: "inventory", defaults: { barcode: code }, onSaved: () => render(root) });
-        }
-      } catch {}
-    }, 350);
+    if (hasNative) {
+      const detector = new window.BarcodeDetector();
+      status.textContent = "Scanning…";
+      timer = setInterval(async () => {
+        if (!stream) return;
+        try {
+          const codes = await detector.detect(video);
+          const code = codes?.[0]?.rawValue;
+          if (code) onCode(code);
+        } catch {}
+      }, 350);
+    } else {
+      status.textContent = "Scanning with the bundled decoder…";
+      zxing = await zxingReader();
+      zxing.decodeFromVideoElement(video, (result) => {
+        if (result) onCode(result.getText());
+      });
+    }
   } catch (err) {
     stop();
     status.textContent = err.message || "Camera unavailable";
