@@ -1090,3 +1090,42 @@ def test_new_field_tools_are_selected_and_previewed(tmpdb):
     summary, detail = server._confirm_preview(tmpdb, "log_power_entry",
                                              {"battery_pct": 74, "solar_kwh": 0.8})
     assert summary == "Log power reading" and "74" in detail and "solar" in detail
+
+
+# ---------------------------------------------------------------- weather
+def test_weather_question_detection():
+    assert assistant.weather_question("what's the weather outside")
+    assert assistant.weather_question("how cold is it today")
+    assert not assistant.weather_question("what's the weather and my open tasks")
+    assert not assistant.weather_question("check my inventory")
+
+
+def test_weather_reply_is_deterministic(tmpdb, monkeypatch):
+    monkeypatch.setattr(server, "local_weather_snapshot", lambda db: {
+        "temp_c": -3.5, "apparent_c": -8.2, "condition": "overcast",
+        "wind_kmh": 8.0, "gust_kmh": 18.0, "precip_mm": 0.0,
+        "humidity_pct": 47, "pressure_hpa": 1018.8,
+        "status": "OK", "age_seconds": 120, "source": "Open-Meteo",
+        "forecast": [{"date": "2026-12-22", "temp_max_c": -0.8,
+                      "temp_min_c": -5.3, "condition": "overcast"}],
+        "location_mismatch": False,
+    })
+    out = server.ai_weather_reply(tmpdb)
+    assert out["model"] == "weather"
+    assert "25.7 °F" in out["content"] and "-3.5 °C" in out["content"]
+    assert "2 min ago" in out["content"]
+    assert "OVERCAST" in out["content"]
+
+
+def test_weather_reply_without_cache(tmpdb, monkeypatch):
+    monkeypatch.setattr(server, "local_weather_snapshot", lambda db: None)
+    out = server.ai_weather_reply(tmpdb)
+    assert "No cached weather" in out["content"]
+
+
+def test_weather_tool_reports_both_units(tmpdb, monkeypatch):
+    monkeypatch.setattr(server, "local_weather_snapshot",
+                        lambda db: {"temp_c": 12.5, "wind_kmh": 10.0})
+    out = server.ai_weather_status(tmpdb)
+    assert out["temp_f"] == 54.5 and out["wind_mph"] == 6.2
+    assert out["units_note"]

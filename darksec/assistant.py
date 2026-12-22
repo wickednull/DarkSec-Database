@@ -1485,6 +1485,20 @@ def _wants_time_context(query: str) -> bool:
     return bool(_TIME_HINTS.search(str(query or "")))
 
 
+_NON_WEATHER_HINTS = re.compile(
+    r"\b(tasks?|inventory|stock|notes?|vault|log|checklists?|patients?|vitals?|"
+    r"waypoints?|trips?|incidents?|files?|library|manuals?|defcon|almanac|sunrise|"
+    r"sunset|moon|power|battery|radiation|cbrn|near me|nearby|time|date|clock)\b",
+    re.IGNORECASE,
+)
+
+
+def weather_question(query: str) -> bool:
+    """True for a pure weather question that can be answered from the cache."""
+    text = str(query or "")
+    return bool(_WEATHER_HINTS.search(text)) and not _NON_WEATHER_HINTS.search(text)
+
+
 # Words that mean the operator wants something done, not just the clock.
 _ACTION_HINTS = re.compile(
     r"\b(tasks?|inventory|stock|notes?|vault|log|save|record|checklists?|patients?|"
@@ -1535,7 +1549,8 @@ def build_messages(db: Database, user_text: str, history: list[dict] | None = No
         "weather at the operator's configured position first: temperature, feels-like, condition, "
         "wind/gusts, precipitation and data age. Keep regional/global weather alerts separate, and "
         "never describe stale or global weather as current local conditions. Use get_live_status "
-        "or get_sitrep for the values."
+        "or get_sitrep for the values. Never state a numeric temperature, wind speed or condition "
+        "that is not present in a tool result or the reference context; if you have no data, say so."
     )
     sys += (
         f"\nYou are Delamain; always identify as Delamain, never as NIGHTWATCH. "

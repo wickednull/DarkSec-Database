@@ -3213,8 +3213,126 @@ def trip_action(d: Database, trip_id: int, action: str) -> dict:
     raise HTTPException(status_code=400, detail=f"Unknown trip action {action!r}")
 
 
+def _human_age(seconds: Any) -> str:
+    try:
+        secs = max(0, int(float(seconds)))
+    except (TypeError, ValueError):
+        return "unknown age"
+    if secs < 90:
+        return f"{secs}s ago"
+    mins = secs // 60
+    if mins < 90:
+        return f"{mins} min ago"
+    hours = mins // 60
+    if hours < 48:
+        return f"{hours} h ago"
+    return f"{hours // 24} days ago"
+
+
+def _weather_values(snap: dict) -> dict:
+    """Metric snapshot values plus imperial equivalents for display."""
+    def num(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+    out = {
+        "temp_c": num((snap or {}).get("temp_c")),
+        "feels_c": num((snap or {}).get("apparent_c")),
+        "wind_kmh": num((snap or {}).get("wind_kmh")),
+        "gust_kmh": num((snap or {}).get("gust_kmh")),
+        "precip_mm": num((snap or {}).get("precip_mm")),
+    }
+    if out["temp_c"] is not None:
+        out["temp_f"] = round(out["temp_c"] * 9 / 5 + 32, 1)
+    if out["feels_c"] is not None:
+        out["feels_f"] = round(out["feels_c"] * 9 / 5 + 32, 1)
+    if out["wind_kmh"] is not None:
+        out["wind_mph"] = round(out["wind_kmh"] * 0.621371, 1)
+    if out["gust_kmh"] is not None:
+        out["gust_mph"] = round(out["gust_kmh"] * 0.621371, 1)
+    if out["precip_mm"] is not None:
+        out["precip_in"] = round(out["precip_mm"] / 25.4, 2)
+    return out
+
+
+def ai_weather_reply(d: Database) -> dict:
+    """Deterministic weather answer from the cached snapshot (never the model)."""
+    try:
+        snap = local_weather_snapshot(d)
+    except Exception:
+        snap = None
+    base = {"ok": True, "model": "weather", "thinking": "", "thinking_present": False,
+            "tools": [], "sources": [], "created_at": utcnow()}
+    if not snap:
+        return {**base, "content": (
+            "No cached weather is available yet. Connect to the internet so Open-Meteo can "
+            "sync, or log a manual observation in the Weather view.")}
+    units = str(d.get_setting("units", "metric") or "metric")
+    imperial = units.lower() == "imperial"
+    vals = _weather_values(snap)
+
+    def pair(celsius, fahrenheit) -> str:
+        if celsius is None or fahrenheit is None:
+            return "no reading"
+        if imperial:
+            return f"{fahrenheit:.1f} °F ({celsius:.1f} °C)"
+        return f"{celsius:.1f} °C ({fahrenheit:.1f} °F)"
+
+    lines = [f"**Conditions:** {str(snap.get('condition') or 'unknown').upper()} at your position.",
+             f"**Temperature:** {pair(vals['temp_c'], vals.get('temp_f'))}"]
+    if vals["feels_c"] is not None:
+        lines.append(f"**Feels like:** {pair(vals['feels_c'], vals.get('feels_f'))}")
+    if vals["wind_kmh"] is not None:
+        gust = ""
+        if vals["gust_kmh"] is not None:
+            gust = f", gusts {vals['gust_mph']:.0f} mph ({vals['gust_kmh']:.0f} km/h)"
+        lines.append(f"**Wind:** {vals['wind_mph']:.0f} mph ({vals['wind_kmh']:.0f} km/h){gust}")
+    if vals["precip_mm"] is not None:
+        lines.append(f"**Precipitation:** {vals['precip_mm']:.1f} mm ({vals['precip_in']:.2f} in)")
+    if snap.get("humidity_pct") is not None:
+        lines.append(f"**Humidity:** {snap['humidity_pct']}%")
+    if snap.get("pressure_hpa") is not None:
+        lines.append(f"**Pressure:** {snap['pressure_hpa']} hPa")
+
+    def to_f(value):
+        try:
+            return float(value) * 9 / 5 + 32
+        except (TypeError, ValueError):
+            return None
+
+    days = []
+    for day in (snap.get("forecast") or [])[:3]:
+        hi = to_f(day.get("temp_max_c"))
+        lo = to_f(day.get("temp_min_c"))
+        if hi is None or lo is None:
+            continue
+        if imperial:
+            temp = f"{lo:.0f}-{hi:.0f} °F"
+        else:
+            temp = f"{(lo - 32) * 5 / 9:.0f}-{(hi - 32) * 5 / 9:.0f} °C"
+        days.append(f"{day.get('date')} {day.get('condition') or '?'} {temp}")
+    if days:
+        lines.append("**Next days:** " + " · ".join(days))
+
+    status = str(snap.get("status") or "").upper()
+    lines.append(f"**Data age:** {_human_age(snap.get('age_seconds'))} "
+                 f"(source: {snap.get('source') or 'Open-Meteo'}, {status or 'cached'}).")
+    if snap.get("location_mismatch"):
+        dist = snap.get("distance_km")
+        where = f"{dist:.0f} km " if isinstance(dist, (int, float)) else ""
+        lines.append(f"**Warning:** cached weather is {where}away from your configured "
+                     "position; verify before relying on it.")
+    age = snap.get("age_seconds")
+    if status and status != "OK":
+        lines.append("**Warning:** the last weather fetch did not succeed; this is cached data.")
+    elif isinstance(age, (int, float)) and age > 3 * 3600:
+        lines.append("**Warning:** cached weather is more than 3 hours old.")
+    return {**base, "content": "\n\n".join(lines)}
+
+
 def ai_weather_status(d: Database) -> dict:
-    """Cached local weather snapshot for the assistant."""
+    """Cached local weather snapshot for the assistant, with both unit systems."""
     try:
         snap = local_weather_snapshot(d)
     except Exception as exc:
@@ -3222,7 +3340,10 @@ def ai_weather_status(d: Database) -> dict:
     if not snap:
         return {"ok": False,
                 "error": "No cached weather yet. Refresh feeds when online or log a manual observation."}
-    return {"ok": True, **snap}
+    vals = {k: v for k, v in _weather_values(snap).items() if v is not None}
+    return {"ok": True, **snap, **vals,
+            "operator_units": str(d.get_setting("units", "metric") or "metric"),
+            "units_note": "Source data is metric; °F, mph and inches are included for convenience."}
 
 
 def ai_defcon_status() -> dict:
@@ -4398,6 +4519,8 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
         direct = None
         if mode != "image" and assistant.time_question(prompt):
             direct = ai_time_reply(d)
+        if mode != "image" and direct is None and assistant.weather_question(prompt):
+            direct = ai_weather_reply(d)
         if mode != "image" and direct is None and not plan_first and assistant.referential_save_intent(prompt):
             save_text = assistant.last_reference_text(history, prompt)
             if save_text:
@@ -4508,6 +4631,8 @@ def create_app(port: int = 0, token: str | None = None, open_browser: bool = Fal
                                  if assistant.referential_save_intent(prompt) and not plan_first else None)
                     if assistant.time_question(prompt):
                         iterator = iter([{"type": "done", **ai_time_reply(d)}])
+                    elif assistant.weather_question(prompt):
+                        iterator = iter([{"type": "done", **ai_weather_reply(d)}])
                     elif save_fast is not None:
                         iterator = save_fast
                     elif assistant.vault_direct_read_intent(prompt) and not plan_first:

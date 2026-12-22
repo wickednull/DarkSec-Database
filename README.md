@@ -166,7 +166,7 @@ Other locations: `fielddata/piper`, `fielddata/piper/voices`, `fielddata/tts/pip
 
 Delamain can also take a few local actions when you ask it to: save an entry to the mission log, save an encrypted vault note (vault must be unlocked), and search or OCR the indexed document library. Read-only field tools cover the cached weather snapshot, DEFCON picture, trips and check-in deadlines, low-stock inventory, due tasks, vault-wide note search, the local almanac (sunrise/sunset, twilight, moon phase, planets), power readings, the CBRN picture and nearby intel events. Trip start/check-in/finish and power-log entries are confirmable writes: they run only after you approve them. Standing facts you keep in Delamain's **MEMORY** panel are included at the start of every turn; the assistant can propose one with `remember_fact`, but it is stored only after you confirm it. These tools are rate-limited server-side (default 20 log entries/hour and 1000 total; 10 vault notes/hour and 200 total) so a misbehaving model can't fill the disk. You can turn them off entirely in **Settings → Assistant → Allow Delamain to save notes/logs**.
 
-Clock and date questions are answered directly from the system clock in your configured time zone plus UTC, without the model &mdash; so a time mentioned earlier in the conversation can't be echoed back as the current one.
+Clock, date and simple weather questions are answered directly from local data &mdash; the system clock in your configured time zone plus UTC, and the cached Open-Meteo snapshot with both °F and °C, wind in both units and its data age &mdash; without the model, so an old time or temperature earlier in the conversation can't be echoed back as current.
 
 A few latency notes, because they matter on slower hardware:
 
